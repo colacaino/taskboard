@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="theme-color" content="#1f1452" />
+    <meta name="description" content="TaskBoard: tableros Kanban para equipos, con supervisión, evidencias y automatizaciones." />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="TaskBoard: el tablero donde el trabajo se entrega con pruebas" />
+    <meta property="og:description" content="Kanban para equipos que necesitan evidencias y aprobación de un supervisor antes de cerrar cada tarea." />
+    <meta name="twitter:card" content="summary" />
+    <title>TaskBoard</title>
+    <script>
+      // Aplica el tema guardado antes del primer pintado (evita el destello claro/oscuro)
+      try {
+        var t = localStorage.getItem("tb-theme");
+        if (t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

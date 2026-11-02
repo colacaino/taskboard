@@ -1,0 +1,66 @@
+import { expect, test } from "@playwright/test"
+import { dismissOnboarding, signUp } from "./helpers"
+
+const SHOTS = process.env.SHOTS_DIR
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100e221bc330000000049454e44ae426082", "hex")
+
+test("el cliente aprueba desde un enlace, sin cuenta, y el equipo lo ve en vivo", async ({ page, browser }) => {
+  await signUp(page, "Andrea Ruiz")
+  await dismissOnboarding(page)
+  await page.getByRole("button", { name: "Nuevo tablero" }).first().click()
+  const create = page.getByRole("dialog", { name: "Nuevo tablero" })
+  await create.getByLabel("Nombre").fill("Depto 302")
+  await create.getByText("Mi equipo").click()
+  await create.getByLabel("Clave para unirse").fill("clave123")
+  await create.getByRole("button", { name: "Crear tablero" }).click()
+  await page.getByRole("link", { name: "Depto 302" }).click()
+
+  await page.getByRole("button", { name: "Nueva tarea", exact: true }).click()
+  const taskDialog = page.getByRole("dialog", { name: "Nueva tarea" })
+  await taskDialog.getByLabel("Título").fill("Terminaciones del baño")
+  await taskDialog.getByRole("button", { name: "Crear tarea" }).click()
+
+  await page.getByRole("button", { name: 'Acciones de "Terminaciones del baño"' }).click()
+  const chooser = page.waitForEvent("filechooser")
+  await page.getByRole("menuitem", { name: "Subir evidencia" }).click()
+  await (await chooser).setFiles({ name: "bano.png", mimeType: "image/png", buffer: PNG })
+  await page.getByRole("dialog", { name: "Subir evidencia" }).getByRole("button", { name: "Subir evidencia" }).click()
+  await expect(page.getByText("Evidencia subida")).toBeVisible()
+
+  await page.getByRole("button", { name: "Terminaciones del baño", exact: true }).click()
+  const section = page.getByRole("region", { name: "Aprobación del cliente" })
+  await expect(section.getByText("sin enviar")).toBeVisible()
+  await section.getByRole("button", { name: "Enviar al cliente" }).click()
+  const send = page.getByRole("dialog", { name: "Enviar al cliente para aprobación" })
+  await send.getByLabel("Cliente").fill("Inmobiliaria Pacífico")
+  await send.getByRole("button", { name: "Crear enlace" }).click()
+  const url = await send.getByLabel("Enlace para el cliente").inputValue()
+  expect(url).toMatch(/\/aprobar\/[A-Za-z0-9_-]+$/)
+  await expect(send.getByRole("link", { name: "Enviar por WhatsApp" })).toHaveAttribute("href", /wa\.me/)
+  await send.getByRole("button", { name: "Listo" }).click()
+  await expect(section.getByText(/esperando a/)).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(page.getByText("Esperando cliente")).toBeVisible()
+
+  const clientContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const client = await clientContext.newPage()
+  await client.goto(url)
+  await expect(client.getByRole("heading", { name: "Terminaciones del baño" })).toBeVisible()
+  await expect(client.getByText("Andrea Ruiz te pidió revisar este trabajo")).toBeVisible()
+  await expect(client.getByRole("link", { name: "Ver bano.png en grande" })).toBeVisible()
+  await client.getByRole("button", { name: "Pedir cambios" }).click()
+  await expect(client.getByText("Escribe tu nombre para firmar la respuesta.")).toBeVisible()
+  await client.getByLabel("Tu nombre").fill("Marta Soto")
+  await client.getByLabel("Comentario").fill("Quedó muy bien")
+  if (SHOTS) await client.screenshot({ path: `${SHOTS}/cliente-antes.png`, fullPage: true })
+  await client.getByRole("button", { name: "Aprobar" }).click()
+  await expect(client.getByText("Gracias. El equipo ya sabe que apruebas este trabajo.")).toBeVisible()
+  if (SHOTS) await client.screenshot({ path: `${SHOTS}/cliente-despues.png` })
+
+  await client.reload()
+  await expect(client.getByText("Respondido por Marta Soto", { exact: false })).toBeVisible()
+  await expect(client.getByRole("button", { name: "Aprobar" })).toHaveCount(0)
+
+  await expect(page.getByText("Cliente aprobó")).toBeVisible()
+  await clientContext.close()
+})

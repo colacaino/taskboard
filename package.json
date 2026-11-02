@@ -1,0 +1,37 @@
+{
+  "name": "taskboard",
+  "version": "1.0.0",
+  "description": "TaskBoard — tableros Kanban colaborativos con supervisión, evidencias y workspaces",
+  "scripts": {
+    "install-all": "cd backend && npm install && cd ../frontend && npm install && cd ../mobile && npm install",
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "server": "cd backend && npm run dev",
+    "client": "cd frontend && npm run dev",
+    "build": "cd frontend && npm run build",
+    "start": "cd backend && npm start",
+    "test": "npm --prefix backend test",
+    "test:e2e": "playwright test",
+    "lint": "npm --prefix frontend run lint",
+    "mobile": "cd mobile && npm start"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "concurrently": "^8.2.2",
+    "mongodb": "^6.20.0",
+    "mongodb-memory-server": "^10.2.0"
+  },
+  "keywords": [
+    "kanban",
+    "taskboard",
+    "mongodb",
+    "express",
+    "react",
+    "nodejs"
+  ],
+  "author": "Carlos Sebastián",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}

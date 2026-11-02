@@ -1,0 +1,2 @@
+Bricolage Grotesque y Schibsted Grotesk se usan bajo la SIL Open Font License 1.1 (https://openfontlicense.org).
+Se copian aquí para que los informes PDF usen las mismas tipografías que la app.

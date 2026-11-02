@@ -1,0 +1,69 @@
+{
+  "expo": {
+    "name": "TaskBoard",
+    "slug": "taskboard",
+    "scheme": "taskboard",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#1f1452",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "cl.taskboard.app"
+    },
+    "android": {
+      "package": "cl.taskboard.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#1f1452",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-secure-store",
+      "expo-font",
+      "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "TaskBoard usa tus fotos para adjuntarlas como evidencia de una tarea.",
+          "cameraPermission": "TaskBoard usa la cámara para tomar fotos de evidencia de tus tareas.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "TaskBoard guarda dónde se tomó cada foto de evidencia, para que el supervisor sepa que es del lugar correcto."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#1f1452",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#1a1238"
+          }
+        }
+      ],
+      "expo-sharing",
+      "expo-web-browser"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

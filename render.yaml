@@ -1,0 +1,45 @@
+# Servidor de TaskBoard en Render (plan gratis). Los secretos se escriben en el panel de Render, nunca aquí.
+services:
+  - type: web
+    name: taskboard-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: AWS_REGION
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: API_PUBLIC_URL
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_BUCKET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: FILES_LIMIT_MB
+        value: "10240"

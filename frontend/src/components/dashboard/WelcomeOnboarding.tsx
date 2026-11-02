@@ -1,0 +1,61 @@
+import React from "react"
+import { Button, Modal, ReviewTag } from "../ui"
+
+interface WelcomeOnboardingProps {
+  userName: string
+  onClose: () => void
+  onCreateBoard: () => void
+}
+
+const steps = [
+  {
+    title: "Crea un tablero",
+    body: "Personal para ti, de equipo para colaborar, o supervisado si alguien debe aprobar el trabajo.",
+  },
+  {
+    title: "Mueve las tareas entre columnas",
+    body: "Arrastra cada tarjeta a medida que avanza. Algunas columnas pueden exigir un archivo de evidencia antes de entrar.",
+  },
+  {
+    title: "Pide revisión",
+    body: "Cuando terminas, el supervisor aprueba o rechaza la tarea. Su estado queda marcado en la tarjeta.",
+  },
+]
+
+export const WelcomeOnboarding: React.FC<WelcomeOnboardingProps> = ({ userName, onClose, onCreateBoard }) => (
+  <Modal
+    open
+    onClose={onClose}
+    title={userName ? `Te damos la bienvenida, ${userName}` : "Te damos la bienvenida"}
+    description="Así funciona TaskBoard en tres pasos."
+    footer={
+      <>
+        <Button variant="secondary" onClick={onClose}>
+          Explorar por mi cuenta
+        </Button>
+        <Button onClick={onCreateBoard}>Crear mi primer tablero</Button>
+      </>
+    }
+  >
+    <ol className="flex flex-col gap-4">
+      {steps.map((step, index) => (
+        <li key={step.title} className="flex gap-3">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line-strong text-2xs font-semibold tabular-nums">
+            {index + 1}
+          </span>
+          <div>
+            <p className="text-sm font-medium">{step.title}</p>
+            <p className="mt-0.5 text-xs text-muted">{step.body}</p>
+            {index === 2 && (
+              <div className="mt-2 flex gap-2">
+                <ReviewTag status="pending" />
+                <ReviewTag status="approved" />
+                <ReviewTag status="rejected" />
+              </div>
+            )}
+          </div>
+        </li>
+      ))}
+    </ol>
+  </Modal>
+)

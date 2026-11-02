@@ -1,0 +1,31 @@
+# Dependencias y builds
+node_modules/
+dist/
+
+# Secretos
+.env
+.env.*
+!.env.example
+
+# Archivos subidos por usuarios (contienen datos personales)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs y SO
+*.log
+.DS_Store
+Thumbs.db
+
+# Pruebas end-to-end
+test-results/
+playwright-report/
+
+# Respaldos locales de la base (contienen datos personales)
+backend/backups/
+
+# Herramientas locales y documentos internos
+.claude/
+AGENTS.md
+CLAUDE.md
+docs/*
+!docs/deployment.md
