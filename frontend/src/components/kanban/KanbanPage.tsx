@@ -25,15 +25,19 @@ import { ShareBoardModal } from "./ShareBoardModal"
 import { BoardSettingsModal } from "./BoardSettingsModal"
 import { TaskComments } from "./TaskComments"
 import { TaskDependencies } from "./TaskDependencies"
+import { TaskWorkPanel } from "./TaskWorkPanel"
+import { BoardWorkContext } from "./boardContext"
+import { notifyWorkChanged } from "../../services/activeWork"
+import { columnNeedsEvidence, hasWorked, isTaskDone, sessionOf } from "../../utils/taskState"
 import { useDocumentTitle } from "../../utils/useDocumentTitle"
 import type { Board, BoardActivity, BoardMember } from "../../types/Board"
 import type { Task, CreateTaskData, UpdateTaskData } from "../../types/Task"
 import { getApiErrorMessage, getApiErrorStatus } from "../../utils/httpError"
-import { AvatarStack, Badge, Button, EmptyState, IconButton, Input, Modal, PageLoader, ReviewTag, Segmented, Select, cn } from "../ui"
+import { AvatarStack, Badge, Button, EmptyState, IconButton, Input, Modal, PageLoader, Segmented, Select, cn } from "../ui"
 
 type ViewMode = "kanban" | "list" | "calendar" | "whiteboard" | "insights"
 type PriorityFilter = "all" | "low" | "medium" | "high"
-type StateFilter = "all" | "overdue" | "with-evidence" | "without-evidence" | "pending-review"
+type StateFilter = "all" | "overdue" | "with-evidence" | "without-evidence" | "pending-review" | "blocked" | "not-started"
 
 const idOf = (value: unknown): string =>
   typeof value === "string" ? value : String((value as { _id?: string })?._id ?? "")
@@ -135,6 +139,8 @@ export const KanbanPage: React.FC = () => {
       if (stateFilter === "with-evidence" && !task.evidence?.length) return false
       if (stateFilter === "without-evidence" && task.evidence?.length) return false
       if (stateFilter === "pending-review" && task.reviewStatus !== "pending") return false
+      if (stateFilter === "blocked" && !task.blocked) return false
+      if (stateFilter === "not-started" && (hasWorked(task) || !board || isTaskDone(board, task))) return false
       const assignees = task.assignees || []
       if (assigneeFilter === "me" && !assignees.includes(userId ?? "")) return false
       if (assigneeFilter === "none" && assignees.length > 0) return false
@@ -142,7 +148,23 @@ export const KanbanPage: React.FC = () => {
       if (!normalizedSearch) return true
       return `${task.title} ${task.description} ${(task.tags || []).join(" ")}`.toLowerCase().includes(normalizedSearch)
     })
-  }, [priorityFilter, searchQuery, stateFilter, assigneeFilter, userId, tasks])
+  }, [priorityFilter, searchQuery, stateFilter, assigneeFilter, userId, tasks, board])
+
+  const openLoad = useMemo(() => {
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const load: Record<string, { open: number; overdue: number }> = {}
+    if (!board) return load
+    for (const task of tasks) {
+      if (isTaskDone(board, task)) continue
+      for (const id of task.assignees || []) {
+        load[id] ??= { open: 0, overdue: 0 }
+        load[id].open += 1
+        if (task.dueDate && new Date(task.dueDate.split("T")[0] + "T00:00:00") < today) load[id].overdue += 1
+      }
+    }
+    return load
+  }, [tasks, board])
 
   const blockedCounts = useMemo(() => {
     const doneKeys = new Set((board?.columns ?? []).filter((column) => column.isDoneColumn).map((column) => column.key))
@@ -374,14 +396,13 @@ export const KanbanPage: React.FC = () => {
     }
   }
 
-  const reviewAction = async (action: "request" | "approve" | "reject", taskId: string) => {
-    const calls = { request: taskAPI.requestReview, approve: taskAPI.approve, reject: taskAPI.reject }
-    const done = { request: "Revisión solicitada", approve: "Tarea aprobada", reject: "Tarea rechazada" }
+  const handleTakeTask = async (taskId: string): Promise<void> => {
     try {
-      replaceTask(await calls[action](taskId))
-      toast.success(done[action])
-    } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, "No se pudo actualizar la revisión"))
+      replaceTask(await taskAPI.take(taskId))
+      toast.success("Ahora respondes por esta tarea")
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, "No se pudo tomar la tarea"))
+      void fetchTasks()
     }
   }
 
@@ -390,15 +411,15 @@ export const KanbanPage: React.FC = () => {
     if (!task || task.status === newStatus) return false
 
     const targetColumn = board?.columns.find((col) => col.key === newStatus)
-    if ((targetColumn?.isDoneColumn || targetColumn?.requiresEvidence) && !task.evidence?.length) {
-      toast.error(`Para mover a "${targetColumn.name}", sube primero una evidencia a la tarea`)
+    if (board && columnNeedsEvidence(board, targetColumn) && !task.evidence?.length) {
+      toast.error(`Para mover a "${targetColumn?.name}", sube primero una evidencia a la tarea`)
       return false
     }
 
     const previousTasks = tasks
     setTasks((prev) => prev.map((t) => (t._id === taskId ? { ...t, status: newStatus } : t)))
     try {
-      await taskAPI.update(taskId, { status: newStatus })
+      replaceTask(await taskAPI.update(taskId, { status: newStatus }))
       return true
     } catch (error: unknown) {
       setTasks(previousTasks)
@@ -431,12 +452,22 @@ export const KanbanPage: React.FC = () => {
   }
 
   const handleToggleTimer = async (taskId: string): Promise<void> => {
+    const task = tasks.find((item) => item._id === taskId)
+    if (!task) return
     try {
-      const updated = await taskAPI.toggleTimer(taskId)
-      replaceTask(updated)
-      toast.success(updated.timerStartTime ? "Cronómetro en marcha" : "Tiempo registrado")
+      if (sessionOf(task, userId)) {
+        replaceTask(await taskAPI.pause(taskId))
+        notifyWorkChanged()
+        toast.success("Tiempo registrado")
+        return
+      }
+      const result = await taskAPI.start(taskId)
+      replaceTask(result.task)
+      notifyWorkChanged()
+      if (result.paused.length) void fetchTasks()
+      toast.success(result.paused.length ? `En marcha. Pausamos "${result.paused[0].title}".` : hasWorked(task) ? "Trabajo retomado" : "Tarea empezada")
     } catch (error: unknown) {
-      toast.error(getApiErrorMessage(error, "No se pudo usar el cronómetro"))
+      toast.error(getApiErrorMessage(error, "No se pudo registrar el trabajo"))
     }
   }
 
@@ -511,11 +542,12 @@ export const KanbanPage: React.FC = () => {
   const handleToggleObserver = async (memberId: string, observer: boolean) => {
     if (!boardId) return
     try {
-      await boardAPI.updateObserver(boardId, memberId, observer)
+      const result = await boardAPI.updateObserver(boardId, memberId, observer)
+      if (result.orphanedTasks) toast(`${result.orphanedTasks === 1 ? "Quedó 1 tarea" : `Quedaron ${result.orphanedTasks} tareas`} sin responsable. Filtra por "Sin responsable" para reasignarlas.`, { duration: 7000 })
       setMembers((prev) =>
         prev.map((m) => (m.id === memberId ? { ...m, isObserver: observer, isSupervisor: observer ? false : m.isSupervisor, canManageColumns: observer ? false : m.canManageColumns } : m)),
       )
-      if (observer) setTasks((prev) => prev.map((task) => ({ ...task, assignees: (task.assignees || []).filter((id) => id !== memberId) })))
+      if (observer) void fetchTasks()
       toast.success(observer ? "Ahora solo mira el tablero" : "Ahora participa en el tablero")
       void fetchBoard()
     } catch (error: unknown) {
@@ -547,10 +579,15 @@ export const KanbanPage: React.FC = () => {
   const handleRemoveMember = async (memberId: string) => {
     if (!boardId) return
     try {
-      await boardAPI.removeMember(boardId, memberId)
+      const result = await boardAPI.removeMember(boardId, memberId)
       setMembers((prev) => prev.filter((member) => member.id !== memberId))
-      setTasks((prev) => prev.map((task) => ({ ...task, assignees: (task.assignees || []).filter((id) => id !== memberId) })))
-      toast.success("Persona quitada del tablero")
+      void fetchTasks()
+      if (result.orphanedTasks) {
+        setAssigneeFilter("none")
+        toast.success(`Persona quitada. ${result.orphanedTasks === 1 ? "Quedó 1 tarea" : `Quedaron ${result.orphanedTasks} tareas`} sin responsable; te las mostramos para reasignarlas.`, { duration: 7000 })
+      } else {
+        toast.success("Persona quitada del tablero")
+      }
     } catch (error: unknown) {
       toast.error(getApiErrorMessage(error, "No se pudo quitar a la persona"))
       throw error
@@ -591,6 +628,22 @@ export const KanbanPage: React.FC = () => {
     setPanelOpen(true)
   }
 
+  const openTaskId = searchParams.get("tarea")
+  useEffect(() => {
+    if (!openTaskId || loading) return
+    const task = tasks.find((item) => item._id === openTaskId)
+    if (task) setEditingTask(task)
+    else if (!tasksLoading) toast.error("Esa tarea ya no existe o fue movida a otro tablero")
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete("tarea")
+        return next
+      },
+      { replace: true },
+    )
+  }, [openTaskId, loading, tasks, tasksLoading, setSearchParams])
+
   if (loading) return <PageLoader label="Cargando tablero" />
 
   if (error && !board) {
@@ -609,6 +662,7 @@ export const KanbanPage: React.FC = () => {
   const memberList = members.filter((member) => !member.isObserver).map((member) => ({ id: member.id, name: member.name }))
 
   return (
+    <BoardWorkContext.Provider value={{ board, userId, onTake: handleTakeTask }}>
     <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col lg:h-dvh">
       <header className="border-b border-line bg-surface px-4 pt-4 pb-3 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
@@ -729,6 +783,8 @@ export const KanbanPage: React.FC = () => {
           </Select>
           <Select aria-label="Filtrar por estado" className="h-8 w-auto text-xs" value={stateFilter} onChange={(event) => setStateFilter(event.target.value as StateFilter)}>
             <option value="all">Cualquier estado</option>
+            <option value="not-started">Sin empezar</option>
+            <option value="blocked">Bloqueadas</option>
             <option value="pending-review">En revisión</option>
             <option value="overdue">Vencidas</option>
             <option value="with-evidence">Con evidencia</option>
@@ -876,38 +932,16 @@ export const KanbanPage: React.FC = () => {
           <p className="mb-4 rounded-md bg-sunken px-3 py-2 text-xs text-muted">Solo miras este tablero: puedes ver la tarea y comentar, pero no cambiarla.</p>
         )}
         {editingTask && (
-          <div
-            className={cn(
-              "mb-5 flex flex-wrap items-center gap-3 rounded-md border px-3 py-2.5",
-              editingTask.reviewStatus === "pending" ? "border-highlight bg-highlight-soft" : "border-line bg-sunken",
-            )}
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-              <span className="text-muted">Revisión:</span>
-              {editingTask.reviewStatus && editingTask.reviewStatus !== "none" ? (
-                <ReviewTag status={editingTask.reviewStatus} />
-              ) : (
-                <span>sin solicitar</span>
-              )}
-            </div>
-            <div className="flex gap-2">
-              {canEditTasks && editingTask.reviewStatus !== "approved" && editingTask.reviewStatus !== "pending" && (
-                <Button size="sm" variant="secondary" onClick={() => reviewAction("request", editingTask._id)}>
-                  Pedir revisión
-                </Button>
-              )}
-              {canReview && editingTask.reviewStatus === "pending" && (
-                <>
-                  <Button size="sm" variant="secondary" onClick={() => reviewAction("reject", editingTask._id)}>
-                    Rechazar
-                  </Button>
-                  <Button size="sm" onClick={() => reviewAction("approve", editingTask._id)}>
-                    Aprobar
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
+          <TaskWorkPanel
+            task={editingTask}
+            board={board}
+            members={members.map((member) => ({ id: member.id, name: member.name }))}
+            userId={userId}
+            canEdit={canEditTasks}
+            canReview={canReview}
+            waitingOn={blockedCounts[editingTask._id] ?? 0}
+            onTaskUpdated={replaceTask}
+          />
         )}
         {editingTask && (editingTask.evidence?.length > 0 || editingTask.reviewStatus === "pending") && (
           <EvidenceCheckPanel taskId={editingTask._id} version={editingTask.updatedAt} />
@@ -918,6 +952,7 @@ export const KanbanPage: React.FC = () => {
           task={editingTask}
           columns={board.columns}
           members={memberList}
+          load={openLoad}
           initialStatus={createInColumn || undefined}
           onSubmit={editingTask ? handleUpdateTask : handleCreateTask}
           onSubmittingChange={setSavingTask}
@@ -955,14 +990,23 @@ export const KanbanPage: React.FC = () => {
         open={showSettings}
         onClose={() => setShowSettings(false)}
         board={board}
-        onSaved={(updated) => setBoard((prev) => (prev ? { ...prev, name: updated.name, description: updated.description } : prev))}
+        onSaved={(updated) =>
+          setBoard((prev) => (prev ? { ...prev, name: updated.name, description: updated.description, requireApprovalToClose: updated.requireApprovalToClose } : prev))
+        }
       />
 
       <Modal open={showAutomations} onClose={() => setShowAutomations(false)} title="Automatizaciones" description="Reglas que se ejecutan solas cuando pasa algo en el tablero." size="lg">
         <BoardAutomationsPanel boardId={board._id} isOwner={isOwner} columns={board.columns.map((c) => ({ key: c.key, name: c.name }))} />
       </Modal>
 
-      <ShareBoardModal open={showShare} boardId={board._id} boardName={board.name} onClose={() => setShowShare(false)} />
+      <ShareBoardModal
+        open={showShare}
+        boardId={board._id}
+        boardName={board.name}
+        canAdd={canEditBoard && Boolean(board.workspaceId)}
+        onAdded={() => void fetchBoard()}
+        onClose={() => setShowShare(false)}
+      />
       <BoardReportModal open={showReport} boardId={board._id} onClose={() => setShowReport(false)} />
       {aiEnabled && (
         <BoardSummaryModal
@@ -977,5 +1021,6 @@ export const KanbanPage: React.FC = () => {
         />
       )}
     </div>
+    </BoardWorkContext.Provider>
   )
 }

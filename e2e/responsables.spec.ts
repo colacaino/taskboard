@@ -8,6 +8,7 @@ test("filtrar el tablero por responsable: asignadas a mí y sin responsable", as
   const create = page.getByRole("dialog", { name: "Nuevo tablero" })
   await create.getByLabel("Nombre").fill("Depto 302")
   await create.getByText("Mi equipo").click()
+  await create.getByRole("button", { name: "Opciones avanzadas" }).click()
   await create.getByLabel("Clave para unirse").fill("clave123")
   await create.getByRole("button", { name: "Crear tablero" }).click()
   await page.getByRole("link", { name: "Depto 302" }).click()

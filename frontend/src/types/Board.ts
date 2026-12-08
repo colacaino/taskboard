@@ -52,6 +52,8 @@ export interface Board {
   columnManagers: string[]
   columns: BoardColumn[]
   files: BoardFile[]
+  workspaceId?: string
+  requireApprovalToClose?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -77,6 +79,14 @@ export interface CreateBoardData {
   boardType?: "personal" | "team" | "supervised" | "classroom"
   template?: "kanban" | "scrum" | "sales"
   workspaceId?: string
+  memberIds?: string[]
+  requireApprovalToClose?: boolean
+}
+
+export interface BoardCandidate {
+  id: string
+  name: string
+  email: string
 }
 
 export interface JoinBoardData {

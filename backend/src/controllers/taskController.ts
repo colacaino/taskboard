@@ -10,6 +10,19 @@ import { runAutomations } from "../utils/automations"
 import { createNotification } from "../utils/notifyUsers"
 import { deleteStoredFiles, enforceStorageLimit, fileSha256, uploadedFileUrl } from "../utils/storage"
 import { runEvidenceCheck } from "../utils/evidenceCheck"
+import {
+  afterMove,
+  closeOpenSessions,
+  columnNeedsEvidence,
+  findColumn,
+  markReviewRequested,
+  moveProblem,
+  peopleOnTask,
+  reviewersOf,
+  setStatus,
+  submitProblems,
+  userName,
+} from "../utils/taskFlow"
 
 const boardRoom = (boardId: string) => `board:${boardId}`
 
@@ -39,11 +52,11 @@ export const canEditTasks = (board: IBoard, userId?: string) => {
   return !isObserverOnly
 }
 
+const participantIds = (board: IBoard) => new Set([board.owner, ...board.members, ...(board.supervisors || [])].map((id) => id.toString()))
+
 const sanitizeAssignees = (board: IBoard, raw: unknown): mongoose.Types.ObjectId[] => {
   if (!Array.isArray(raw)) return []
-  const participants = new Set(
-    [board.owner, ...board.members, ...(board.supervisors || [])].map((id) => id.toString()),
-  )
+  const participants = participantIds(board)
   return Array.from(new Set(raw.map((id) => String(id))))
     .filter((id) => participants.has(id))
     .map((id) => new mongoose.Types.ObjectId(id))
@@ -70,6 +83,24 @@ const notifyNewAssignees = async (req: Request, task: ITask, boardName: string, 
   )
 }
 
+const applyResponsible = (board: IBoard, task: ITask, raw: unknown) => {
+  if (raw === undefined) return
+  if (raw === null || raw === "") {
+    if (task.assignees.length) task.responsible = task.assignees[0]
+    return
+  }
+  const id = String(raw)
+  if (!participantIds(board).has(id)) return
+  if (!task.assignees.some((assignee) => assignee.toString() === id)) task.assignees.push(new mongoose.Types.ObjectId(id))
+  if (task.responsible?.toString() !== id) {
+    task.responsible = new mongoose.Types.ObjectId(id)
+    task.responsibleSince = new Date()
+  }
+}
+
+const checklistSignature = (items: Array<{ label: string; done: boolean }> = []) => items.map((item) => `${item.done ? 1 : 0}:${item.label}`).join("\n")
+
+const MAX_EVIDENCE_HINT = 300
 const MAX_TASK_TITLE = 300
 const MAX_TASK_DESCRIPTION = 20_000
 const MAX_COMMENT = 5000
@@ -108,16 +139,6 @@ const getColumnOrDefault = (board: IBoard, status?: string): string => {
   return sorted[0]?.key || "todo"
 }
 
-const isDoneColumn = (board: IBoard, status: string) => {
-  const column = board.columns.find((col) => col.key === status || col._id.toString() === status)
-  return column?.isDoneColumn ?? false
-}
-
-const requiresEvidenceColumn = (board: IBoard, status: string) => {
-  const column = board.columns.find((col) => col.key === status || col._id.toString() === status)
-  return column?.requiresEvidence ?? false
-}
-
 export const getMyTasks = async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.userId
@@ -127,15 +148,21 @@ export const getMyTasks = async (req: Request, res: Response): Promise<void> => 
       return
     }
 
-    const boardIds = await Board.find({
+    const boards = await Board.find({
       $or: [{ owner: userId }, { members: userId }, { observers: userId }, { supervisors: userId }],
-    }).distinct("_id")
+    })
+      .select("owner supervisors")
+      .lean()
+    const boardIds = boards.map((board) => board._id)
+    const reviewBoardIds = boards
+      .filter((board) => board.owner.toString() === userId || (board.supervisors || []).some((supervisor) => supervisor.toString() === userId))
+      .map((board) => board._id)
 
     const tasks = await Task.find({
       board: { $in: boardIds },
-      $or: [{ assignees: userId }, { createdBy: userId }],
+      $or: [{ assignees: userId }, { createdBy: userId }, { board: { $in: reviewBoardIds }, reviewStatus: "pending" }],
     })
-      .populate("board", "name columns")
+      .populate("board", "name columns owner supervisors boardType requireApprovalToClose")
       .populate("assignees", "name email")
       .sort({ updatedAt: -1 })
 
@@ -219,8 +246,13 @@ export const createTask = async (req: Request, res: Response): Promise<void> => 
 
     const columnKey = getColumnOrDefault(board, status)
 
-    if (isDoneColumn(board, columnKey)) {
-      res.status(400).json({ error: "Sube evidencia antes de cerrar la tarea en esta columna" })
+    const targetColumn = findColumn(board, columnKey)
+    if (columnNeedsEvidence(board, targetColumn)) {
+      res.status(400).json({ error: `"${targetColumn?.name}" pide evidencia. Crea la tarea en otra columna, sube la evidencia y luego muévela.` })
+      return
+    }
+    if (targetColumn?.isDoneColumn && board.requireApprovalToClose) {
+      res.status(400).json({ error: "En este tablero una tarea se cierra cuando está aprobada. Créala en otra columna." })
       return
     }
     const order = await Task.countDocuments({ board: boardId, status: columnKey })
@@ -238,7 +270,10 @@ export const createTask = async (req: Request, res: Response): Promise<void> => 
       assignees: sanitizeAssignees(board, assignees),
       checklist: normalizeChecklist(checklist),
       timeEstimate: typeof req.body.timeEstimate === "number" && req.body.timeEstimate >= 0 ? req.body.timeEstimate : 0,
+      evidenceHint: typeof req.body.evidenceHint === "string" ? req.body.evidenceHint.trim().slice(0, MAX_EVIDENCE_HINT) : "",
+      completedAt: targetColumn?.isDoneColumn ? new Date() : null,
     })
+    applyResponsible(board, task, req.body.responsible)
 
     await task.save()
     emitBoardEvent(req, boardId, "task:created", task)
@@ -277,11 +312,12 @@ export const updateTask = async (req: Request, res: Response): Promise<void> => 
       return
     }
 
-    const task = await Task.findById(id)
-    if (!task) {
+    const foundTask = await Task.findById(id)
+    if (!foundTask) {
       res.status(404).json({ error: "Tarea no encontrada" })
       return
     }
+    let task: ITask = foundTask
 
     const board = await Board.findById(task.board)
     if (!board) {
@@ -298,6 +334,8 @@ export const updateTask = async (req: Request, res: Response): Promise<void> => 
     const previousTitle = task.title
     const previousDescription = task.description
     const previousAssignees = new Set(task.assignees.map(String))
+    const previousResponsible = task.responsible?.toString() ?? task.assignees[0]?.toString()
+    const previousChecklist = checklistSignature(task.checklist)
 
     if (title) task.title = title
     if (typeof description === "string") task.description = description
@@ -308,14 +346,18 @@ export const updateTask = async (req: Request, res: Response): Promise<void> => 
     if (Array.isArray(tags)) task.tags = sanitizeTags(tags)
     if (Array.isArray(assignees)) task.assignees = sanitizeAssignees(board, assignees)
     if (checklist) task.checklist = normalizeChecklist(checklist) as any
+    if (typeof req.body.evidenceHint === "string") task.evidenceHint = req.body.evidenceHint.trim().slice(0, MAX_EVIDENCE_HINT)
+    applyResponsible(board, task, req.body.responsible)
 
     const criticalFieldChanged =
       (title && title !== previousTitle) ||
-      (typeof description === "string" && description !== previousDescription) ||
-      (status && status !== previousStatus)
-    if (task.reviewStatus === "approved" && criticalFieldChanged) {
+      (typeof description === "string" && description.trim() !== (previousDescription ?? "").trim()) ||
+      (checklist && checklistSignature(task.checklist) !== previousChecklist)
+    const approvalReset = task.reviewStatus === "approved" && Boolean(criticalFieldChanged)
+    if (approvalReset) {
       task.reviewStatus = "none"
       task.reviewedBy = undefined
+      task.reviewedAt = undefined
     }
 
     if (typeof order === "number") {
@@ -325,43 +367,77 @@ export const updateTask = async (req: Request, res: Response): Promise<void> => 
     if (status) {
       const newColumnKey = getColumnOrDefault(board, status)
       if (task.status !== newColumnKey) {
-        task.status = newColumnKey
-        task.order = await Task.countDocuments({ board: task.board, status: newColumnKey })
+        const problem = await moveProblem(board, task, newColumnKey)
+        if (problem) {
+          res.status(400).json({ error: problem, code: "MOVE_BLOCKED" })
+          return
+        }
+        await setStatus(board, task, newColumnKey)
       }
-    }
-
-    if (status && task.status !== previousStatus && task.dependsOn?.length) {
-      const depTasks = await Task.find({ _id: { $in: task.dependsOn } }).select("status")
-      const blockedBy = depTasks.filter((dep) => !isDoneColumn(board, dep.status))
-      if (blockedBy.length > 0) {
-        res.status(400).json({
-          error: `Esta tarea está bloqueada por ${blockedBy.length} tarea(s) incompleta(s). Complétalas antes de moverla.`,
-        })
-        return
-      }
-    }
-
-    if (requiresEvidenceColumn(board, task.status) && (!task.evidence || task.evidence.length === 0)) {
-      res.status(400).json({ error: "Esta columna requiere evidencia. Adjunta al menos un archivo de evidencia a la tarea antes de moverla." })
-      return
     }
 
     await task.save()
+    const removedAssignees = [...previousAssignees].filter((id) => !task.assignees.some((assignee) => assignee.toString() === id))
+    for (const removedId of removedAssignees) {
+      const result = await closeOpenSessions(task, removedId)
+      if (result.closed) task = result.task
+    }
     emitBoardEvent(req, task.board.toString(), "task:updated", task)
-    await recordBoardActivity(req, {
-      boardId: task.board.toString(),
-      userId,
-      action: previousStatus !== task.status ? "task.moved" : "task.updated",
-      entityType: "task",
-      entityId: task._id.toString(),
-      message:
-        previousStatus !== task.status
-          ? `Movió la tarea "${task.title}" a "${task.status}"`
-          : `Actualizó la tarea "${task.title}"`,
-      metadata: { fromStatus: previousStatus, toStatus: task.status, priority: task.priority },
-    })
 
-    if (previousStatus !== task.status) {
+    const moved = previousStatus !== task.status
+    if (moved) {
+      task = await afterMove(req, board, task, previousStatus)
+    } else {
+      await recordBoardActivity(req, {
+        boardId: task.board.toString(),
+        userId,
+        action: "task.updated",
+        entityType: "task",
+        entityId: task._id.toString(),
+        message: `Actualizó la tarea "${task.title}"`,
+        metadata: { fromStatus: previousStatus, toStatus: task.status, priority: task.priority },
+      })
+    }
+
+    if (approvalReset) {
+      await recordBoardActivity(req, {
+        boardId: task.board.toString(),
+        userId,
+        action: "task.review.reset",
+        entityType: "task",
+        entityId: task._id.toString(),
+        message: `Cambió "${task.title}" después de aprobada, así que la aprobación se anuló`,
+        metadata: { taskId: task._id.toString() },
+      })
+    }
+
+    const newResponsible = task.responsible?.toString()
+    if (newResponsible && previousResponsible && newResponsible !== previousResponsible) {
+      const [fromName, toName] = await Promise.all([userName(previousResponsible), userName(newResponsible)])
+      await recordBoardActivity(req, {
+        boardId: task.board.toString(),
+        userId,
+        action: "task.responsible.changed",
+        entityType: "task",
+        entityId: task._id.toString(),
+        message: `Pasó "${task.title}" de ${fromName} a ${toName}`,
+        metadata: { taskId: task._id.toString(), from: previousResponsible, to: newResponsible },
+      })
+      if (newResponsible !== userId && previousAssignees.has(newResponsible)) {
+        await createNotification({
+          userId: newResponsible,
+          sentBy: userId,
+          title: "Ahora respondes por una tarea",
+          message: `${await userName(userId)} te dejó como responsable de "${task.title}" en el tablero "${board.name}". Antes la llevaba ${fromName}.`,
+          kind: "info",
+          entityType: "task",
+          entityId: task._id.toString(),
+          req,
+        })
+      }
+    }
+
+    if (moved) {
       await runAutomations(req, board, task, "task.moved", { fromColumn: previousStatus })
     }
     const addedAssignees = task.assignees.map(String).filter((id) => !previousAssignees.has(id))
@@ -370,7 +446,7 @@ export const updateTask = async (req: Request, res: Response): Promise<void> => 
       await runAutomations(req, board, task, "task.assigned")
     }
 
-    res.status(200).json(task)
+    res.status(200).json((await Task.findById(task._id)) ?? task)
   } catch (error) {
     console.error("Error al actualizar tarea:", error)
     res.status(500).json({ error: "Error interno del servidor" })
@@ -470,20 +546,40 @@ export const reorderTasks = async (req: Request, res: Response): Promise<void> =
     }
 
     if (uniqueIds.length > 0) {
-      const validTasks = await Task.find({ _id: { $in: uniqueIds }, board: boardId }).select("_id").lean()
+      const validTasks = await Task.find({ _id: { $in: uniqueIds }, board: boardId })
       if (validTasks.length !== uniqueIds.length) {
         res.status(400).json({ error: "Hay tareas invalidas o que no pertenecen al tablero" })
         return
+      }
+
+      const arriving = validTasks.filter((task) => task.status !== column.key)
+      for (const task of arriving) {
+        const problem = await moveProblem(board, task, column.key)
+        if (problem) {
+          res.status(400).json({ error: `"${task.title}": ${problem}`, code: "MOVE_BLOCKED" })
+          return
+        }
       }
 
       await Task.bulkWrite(
         uniqueIds.map((taskId, index) => ({
           updateOne: {
             filter: { _id: taskId, board: boardId },
-            update: { $set: { order: index, status: column.key } },
+            update: { $set: { order: index } },
           },
         })),
       )
+
+      for (const task of arriving) {
+        const fromStatus = task.status
+        const fresh = await Task.findById(task._id)
+        if (!fresh) continue
+        fresh.status = column.key
+        fresh.completedAt = column.isDoneColumn ? new Date() : null
+        await fresh.save()
+        const moved = await afterMove(req, board, fresh, fromStatus)
+        await runAutomations(req, board, moved, "task.moved", { fromColumn: fromStatus })
+      }
     }
 
     emitBoardEvent(req, boardId, "tasks:reordered", { boardId, columnKey: column.key, orderedIds: uniqueIds })
@@ -581,6 +677,12 @@ export const uploadTaskEvidence = async (req: Request, res: Response): Promise<v
     }
 
     task.evidence.push(evidence as any)
+    const approvalReset = task.reviewStatus === "approved"
+    if (approvalReset) {
+      task.reviewStatus = "none"
+      task.reviewedBy = undefined
+      task.reviewedAt = undefined
+    }
     await task.save()
     emitBoardEvent(req, task.board.toString(), "task:updated", task)
     await recordBoardActivity(req, {
@@ -592,6 +694,17 @@ export const uploadTaskEvidence = async (req: Request, res: Response): Promise<v
       message: `Subió evidencia en la tarea "${task.title}"`,
       metadata: { taskId: task._id.toString(), fileName: evidence.name },
     })
+    if (approvalReset) {
+      await recordBoardActivity(req, {
+        boardId: task.board.toString(),
+        userId,
+        action: "task.review.reset",
+        entityType: "task",
+        entityId: task._id.toString(),
+        message: `Agregó evidencia a "${task.title}" después de aprobada, así que la aprobación se anuló`,
+        metadata: { taskId: task._id.toString() },
+      })
+    }
 
     res.status(201).json({ task, evidence })
   } catch (error) {
@@ -661,59 +774,6 @@ export const uploadTaskAttachment = async (req: Request, res: Response): Promise
     res.status(201).json({ task, attachment })
   } catch (error) {
     console.error("Error al subir archivo adjunto:", error)
-    res.status(500).json({ error: "Error interno del servidor" })
-  }
-}
-
-export const toggleTaskTimer = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params
-    const userId = req.userId
-
-    const task = await Task.findById(id)
-    if (!task) {
-      res.status(404).json({ error: "Tarea no encontrada" })
-      return
-    }
-
-    const board = await Board.findById(task.board)
-    if (!board) {
-      res.status(404).json({ error: "Tablero no encontrado" })
-      return
-    }
-
-    if (!canEditTasks(board, userId)) {
-      res.status(403).json({ error: "No tienes acceso a este tablero" })
-      return
-    }
-
-    const now = Date.now()
-
-    if (task.timerStartTime) {
-      const start = new Date(task.timerStartTime).getTime()
-      const diffMinutes = Math.max(0, Math.round((now - start) / 60000))
-      task.timeSpent = (task.timeSpent || 0) + diffMinutes
-      task.timerStartTime = null
-    } else {
-      task.timerStartTime = new Date(now)
-    }
-
-    await task.save()
-    emitBoardEvent(req, task.board.toString(), "task:updated", task)
-    await recordBoardActivity(req, {
-      boardId: task.board.toString(),
-      userId,
-      action: task.timerStartTime ? "task.timer.started" : "task.timer.stopped",
-      entityType: "timer",
-      entityId: task._id.toString(),
-      message: task.timerStartTime
-        ? `Inició el cronometro de "${task.title}"`
-        : `Pausó el cronometro de "${task.title}"`,
-      metadata: { timeSpent: task.timeSpent || 0 },
-    })
-    res.status(200).json(task)
-  } catch (error) {
-    console.error("Error al alternar timer:", error)
     res.status(500).json({ error: "Error interno del servidor" })
   }
 }
@@ -911,17 +971,35 @@ export const requestTaskReview = async (req: Request, res: Response): Promise<vo
     const { id } = req.params
     const userId = req.userId
 
-    const task = await Task.findById(id)
-    if (!task) { res.status(404).json({ error: "Tarea no encontrada" }); return }
+    const found = await Task.findById(id)
+    if (!found) { res.status(404).json({ error: "Tarea no encontrada" }); return }
 
-    const board = await Board.findById(task.board)
+    const board = await Board.findById(found.board)
     if (!board || !canEditTasks(board, userId)) {
       res.status(403).json({ error: "No tienes permiso" })
       return
     }
 
-    task.reviewStatus = "pending"
-    await task.save()
+    if (found.reviewStatus === "pending") {
+      res.status(200).json(found)
+      return
+    }
+    if (found.reviewStatus === "approved") {
+      res.status(400).json({ error: "Esta tarea ya está aprobada. Si cambió el trabajo, edítala y vuelve a enviarla." })
+      return
+    }
+
+    const problems = submitProblems(board, found)
+    if (problems.length) {
+      res.status(400).json({
+        error: `Aún no se puede enviar a revisión. ${problems.map((problem) => problem.message).join(". ")}.`,
+        code: "REVIEW_INCOMPLETE",
+        missing: problems,
+      })
+      return
+    }
+
+    const task = await markReviewRequested(found)
     emitBoardEvent(req, task.board.toString(), "task:updated", task)
     await recordBoardActivity(req, {
       boardId: task.board.toString(),
@@ -929,20 +1007,20 @@ export const requestTaskReview = async (req: Request, res: Response): Promise<vo
       action: "task.review.requested",
       entityType: "task",
       entityId: task._id.toString(),
-      message: `Solicitó revisión de la tarea "${task.title}"`,
+      message: `Envió a revisión la tarea "${task.title}"`,
       metadata: { taskId: task._id.toString() },
     })
 
-    const reviewers = [...new Set([board.owner.toString(), ...(board.supervisors || []).map(String)])].filter((id) => id !== String(userId))
+    const reviewers = reviewersOf(board).filter((reviewer) => reviewer !== String(userId))
     if (reviewers.length) {
-      const [check, requester] = await Promise.all([runEvidenceCheck(board, task), User.findById(userId).select("name").lean()])
+      const [check, requester] = await Promise.all([runEvidenceCheck(board, task), userName(userId)])
       await Promise.all(
         reviewers.map((reviewer) =>
           createNotification({
             userId: reviewer,
             sentBy: userId,
             title: check.verdict === "alert" ? "Revisión pendiente con alertas" : "Revisión pendiente",
-            message: `${requester?.name ?? "Alguien"} pidió revisión de "${task.title}". Pre-revisión: ${check.headline}`,
+            message: `${requester} pidió revisión de "${task.title}". Pre-revisión: ${check.headline}`,
             kind: check.verdict === "alert" ? "warning" : "info",
             entityType: "task",
             entityId: task._id.toString(),
@@ -954,7 +1032,16 @@ export const requestTaskReview = async (req: Request, res: Response): Promise<vo
 
     res.status(200).json(task)
   } catch (error) {
+    console.error("Error al enviar a revisión:", error)
     res.status(500).json({ error: "Error interno del servidor" })
+  }
+}
+
+const notifyDecision = async (req: Request, task: ITask, title: string, message: string, kind: "success" | "warning") => {
+  const recipients = new Set([...peopleOnTask(task), task.createdBy.toString()])
+  recipients.delete(String(req.userId))
+  for (const recipient of recipients) {
+    await createNotification({ userId: recipient, sentBy: req.userId, title, message, kind, entityType: "task", entityId: task._id.toString(), req })
   }
 }
 
@@ -963,17 +1050,24 @@ export const approveTask = async (req: Request, res: Response): Promise<void> =>
     const { id } = req.params
     const userId = req.userId
 
-    const task = await Task.findById(id)
-    if (!task) { res.status(404).json({ error: "Tarea no encontrada" }); return }
+    const found = await Task.findById(id)
+    if (!found) { res.status(404).json({ error: "Tarea no encontrada" }); return }
 
-    const board = await Board.findById(task.board)
+    const board = await Board.findById(found.board)
     if (!board || !userCanReviewTask(board, userId)) {
       res.status(403).json({ error: "Solo supervisores o dueños pueden aprobar tareas" })
       return
     }
+    if (found.reviewStatus === "approved") {
+      res.status(200).json(found)
+      return
+    }
 
+    const { task } = await closeOpenSessions(found)
     task.reviewStatus = "approved"
     task.reviewedBy = new mongoose.Types.ObjectId(userId)
+    task.reviewedAt = new Date()
+    task.reviewNote = undefined
     await task.save()
     emitBoardEvent(req, task.board.toString(), "task:updated", task)
     await recordBoardActivity(req, {
@@ -986,21 +1080,12 @@ export const approveTask = async (req: Request, res: Response): Promise<void> =>
       metadata: { taskId: task._id.toString() },
     })
 
-    await createNotification({
-      userId: task.createdBy.toString(),
-      sentBy: userId,
-      title: "Tarea aprobada",
-      message: `Tu tarea "${task.title}" fue aprobada.`,
-      kind: "success",
-      entityType: "task",
-      entityId: task._id.toString(),
-      req,
-    })
-
+    await notifyDecision(req, task, "Tarea aprobada", `${await userName(userId)} aprobó "${task.title}".`, "success")
     await runAutomations(req, board, task, "task.approved")
 
-    res.status(200).json(task)
+    res.status(200).json((await Task.findById(task._id)) ?? task)
   } catch (error) {
+    console.error("Error al aprobar:", error)
     res.status(500).json({ error: "Error interno del servidor" })
   }
 }
@@ -1009,18 +1094,25 @@ export const rejectTask = async (req: Request, res: Response): Promise<void> => 
   try {
     const { id } = req.params
     const userId = req.userId
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 1000) : ""
 
-    const task = await Task.findById(id)
-    if (!task) { res.status(404).json({ error: "Tarea no encontrada" }); return }
+    const found = await Task.findById(id)
+    if (!found) { res.status(404).json({ error: "Tarea no encontrada" }); return }
 
-    const board = await Board.findById(task.board)
+    const board = await Board.findById(found.board)
     if (!board || !userCanReviewTask(board, userId)) {
       res.status(403).json({ error: "Solo supervisores o dueños pueden rechazar tareas" })
       return
     }
 
+    const { task } = await closeOpenSessions(found)
     task.reviewStatus = "rejected"
     task.reviewedBy = new mongoose.Types.ObjectId(userId)
+    task.reviewedAt = new Date()
+    task.reviewNote = reason || undefined
+    if (reason && (task.comments?.length ?? 0) < MAX_COMMENTS_PER_TASK) {
+      task.comments.push({ _id: new mongoose.Types.ObjectId(), author: userId, text: `Devuelta para corregir: ${reason}`, createdAt: new Date() } as any)
+    }
     await task.save()
     emitBoardEvent(req, task.board.toString(), "task:updated", task)
     await recordBoardActivity(req, {
@@ -1029,12 +1121,22 @@ export const rejectTask = async (req: Request, res: Response): Promise<void> => 
       action: "task.review.rejected",
       entityType: "task",
       entityId: task._id.toString(),
-      message: `Rechazó la tarea "${task.title}"`,
+      message: reason ? `Devolvió la tarea "${task.title}": ${reason.slice(0, 200)}` : `Devolvió la tarea "${task.title}"`,
       metadata: { taskId: task._id.toString() },
     })
 
+    const reviewer = await userName(userId)
+    await notifyDecision(
+      req,
+      task,
+      "Tarea devuelta para corregir",
+      reason ? `${reviewer} devolvió "${task.title}": ${reason.slice(0, 200)}` : `${reviewer} devolvió "${task.title}". Revisa qué hay que corregir.`,
+      "warning",
+    )
+
     res.status(200).json(task)
   } catch (error) {
+    console.error("Error al rechazar:", error)
     res.status(500).json({ error: "Error interno del servidor" })
   }
 }

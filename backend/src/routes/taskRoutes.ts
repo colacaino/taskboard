@@ -13,7 +13,6 @@ import {
   reorderTasks,
   uploadTaskEvidence,
   uploadTaskAttachment,
-  toggleTaskTimer,
   getMyTasks,
   addTaskComment,
   deleteTaskComment,
@@ -24,6 +23,16 @@ import {
   addTaskDependency,
   removeTaskDependency,
 } from "../controllers/taskController"
+import {
+  adjustWorkSession,
+  blockTask,
+  getActiveSession,
+  pauseTask,
+  startTask,
+  takeTask,
+  toggleTaskTimer,
+  unblockTask,
+} from "../controllers/workController"
 import { cleanupUploadOnError, upload } from "../utils/upload"
 import { guardBoardParam, guardTaskParam } from "../utils/pilot"
 
@@ -34,6 +43,7 @@ router.param("boardId", validateObjectIdParam)
 router.param("linkId", validateObjectIdParam)
 router.param("commentId", validateObjectIdParam)
 router.param("dependencyId", validateObjectIdParam)
+router.param("sessionId", validateObjectIdParam)
 
 router.use(authMiddleware)
 
@@ -42,6 +52,7 @@ router.param("boardId", guardBoardParam)
 
 router.get("/board/:boardId", getBoardTasks)
 router.get("/my-tasks", getMyTasks)
+router.get("/active-session", getActiveSession)
 router.post("/board/:boardId", createTask)
 router.post("/reorder", reorderTasks)
 router.post("/:id/evidence", cleanupUploadOnError, upload.single("file"), uploadTaskEvidence)
@@ -50,6 +61,12 @@ router.get("/:id/comments", getTaskComments)
 router.post("/:id/comments", addTaskComment)
 router.delete("/:id/comments/:commentId", deleteTaskComment)
 router.post("/:id/timer", toggleTaskTimer)
+router.post("/:id/start", startTask)
+router.post("/:id/pause", pauseTask)
+router.post("/:id/take", takeTask)
+router.post("/:id/block", blockTask)
+router.delete("/:id/block", unblockTask)
+router.put("/:id/sessions/:sessionId", adjustWorkSession)
 router.post("/:id/review", requestTaskReview)
 router.post("/:id/approve", approveTask)
 router.post("/:id/reject", rejectTask)

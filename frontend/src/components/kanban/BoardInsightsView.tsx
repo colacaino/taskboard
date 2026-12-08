@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, Camera, Hourgla
 import { insightsAPI, type BoardInsights, type InsightsTask } from "../../services/insightsAPI"
 import { getApiErrorMessage } from "../../utils/httpError"
 import { Avatar, Badge, Button, EmptyState, FormError, Skeleton, cn } from "../ui"
+import { BLOCK_LABELS, formatMinutes } from "../../utils/taskState"
 
 const number = new Intl.NumberFormat("es", { maximumFractionDigits: 1 })
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString("es", { day: "numeric", month: "short" })
@@ -265,7 +266,8 @@ export const BoardInsightsView = ({ boardId, version, onOpenTask }: { boardId: s
     )
   }
 
-  const { flow, review, evidence, client } = data
+  const { flow, review, evidence, client, time, blocked } = data
+  const estimateRatio = time.estimate.estimatedMinutes ? time.estimate.spentMinutes / time.estimate.estimatedMinutes : null
   const openColumns = data.columns.filter((column) => !column.isDone)
   const doneCount = data.columns.filter((column) => column.isDone).reduce((sum, column) => sum + column.count, 0)
   const bottleneck = data.columns.find((column) => column.key === data.bottleneck)
@@ -311,10 +313,10 @@ export const BoardInsightsView = ({ boardId, version, onOpenTask }: { boardId: s
           label="Tiempo de entrega"
           value={flow.leadTimeDays === null ? "—" : duration(flow.leadTimeDays)}
           goodWhenUp={false}
-          hint="De creada a lista, mediana"
+          hint="De creada a terminada, mediana de 30 días"
           delta={leadDelta ? { value: leadDelta, text: `${leadDelta > 0 ? "+" : "−"}${duration(Math.abs(leadDelta))} vs. el mes anterior` } : null}
         />
-        <Stat label="Tiempo de revisión" value={review.medianHours === null ? "—" : duration(review.medianHours / 24)} hint="De pedida a resuelta, mediana" />
+        <Stat label="Tiempo de revisión" value={review.medianHours === null ? "—" : duration(review.medianHours / 24)} hint="De enviada a resuelta, mediana de 30 días" />
         <Stat
           label="Revisiones rechazadas"
           value={review.rejectionRate === null ? "—" : `${Math.round(review.rejectionRate * 100)}%`}
@@ -323,6 +325,82 @@ export const BoardInsightsView = ({ boardId, version, onOpenTask }: { boardId: s
       </div>
 
       <FlowChart weeks={flow.weeks} />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Section
+          title="En qué se va el tiempo"
+          description="Tres medidas distintas que no se suman entre sí: cuánto espera una tarea antes de que alguien la empiece, cuánto trabajo se registró y cuánto tarda la revisión."
+        >
+          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <dt className="text-xs text-muted">Espera antes de empezar</dt>
+              <dd className="font-display text-xl font-bold tabular-nums">{time.waitMedianHours === null ? "—" : duration(time.waitMedianHours / 24)}</dd>
+              <dd className="text-2xs text-muted">
+                Mediana de las {plural(time.startedCount, "tarea empezada", "tareas empezadas")} en 30 días. Horas corridas.
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Trabajo activo registrado</dt>
+              <dd className="font-display text-xl font-bold tabular-nums">{formatMinutes(time.activeMinutes)}</dd>
+              <dd className="text-2xs text-muted">Suma de las sesiones de todo el equipo en 30 días. Es esfuerzo, no tiempo transcurrido.</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Espera de revisión</dt>
+              <dd className="font-display text-xl font-bold tabular-nums">{review.medianHours === null ? "—" : duration(review.medianHours / 24)}</dd>
+              <dd className="text-2xs text-muted">Mediana de enviada a resuelta en 30 días. Horas corridas.</dd>
+            </div>
+          </dl>
+          <p className="mt-4 border-t border-line pt-3 text-sm">
+            {time.estimate.tasks === 0
+              ? "Aún no hay tareas terminadas que tengan estimación y tiempo registrado, así que no se puede comparar."
+              : `En ${plural(time.estimate.tasks, "tarea terminada", "tareas terminadas")} con estimación se calcularon ${formatMinutes(time.estimate.estimatedMinutes)} y se registraron ${formatMinutes(time.estimate.spentMinutes)}${
+                  estimateRatio === null ? "" : estimateRatio > 1.1 ? `, un ${Math.round((estimateRatio - 1) * 100)}% más de lo estimado` : estimateRatio < 0.9 ? `, un ${Math.round((1 - estimateRatio) * 100)}% menos de lo estimado` : ", muy cerca de lo estimado"
+                }.`}
+          </p>
+        </Section>
+
+        <Section title="Asignadas que nadie ha empezado" description="Tareas abiertas con responsable y sin ninguna sesión de trabajo, con lo que llevan esperando desde que se crearon.">
+          {time.notStartedCount === 0 ? (
+            <p className="text-sm text-muted">Todas las tareas asignadas ya se empezaron.</p>
+          ) : (
+            <>
+              <p className="text-sm">{time.notStartedCount === 1 ? "1 tarea asignada sigue sin empezar." : `${time.notStartedCount} tareas asignadas siguen sin empezar.`}</p>
+              <ul className="mt-2">
+                {time.notStarted.map((task) => (
+                  <TaskLink key={task._id} task={task} onOpen={onOpenTask} suffix="esperando" />
+                ))}
+              </ul>
+              {time.notStartedCount > time.notStarted.length && <p className="mt-1 text-2xs text-muted">Se muestran las {time.notStarted.length} más antiguas. En el tablero, filtra por "Sin empezar" para verlas todas.</p>}
+            </>
+          )}
+        </Section>
+      </div>
+
+      {blocked.count > 0 && (
+        <Section title="Bloqueos" description="Tareas abiertas que alguien marcó como bloqueadas, por causa. Muestra si el atraso viene de materiales, de otras personas o de decisiones pendientes.">
+          <div className="flex flex-wrap gap-2">
+            {(Object.keys(BLOCK_LABELS) as (keyof typeof BLOCK_LABELS)[])
+              .filter((kind) => blocked.byKind[kind] > 0)
+              .map((kind) => (
+                <Badge key={kind} tone="danger">
+                  {BLOCK_LABELS[kind]}: {blocked.byKind[kind]}
+                </Badge>
+              ))}
+          </div>
+          <ul className="mt-3">
+            {blocked.tasks.map((task) => (
+              <li key={task._id}>
+                <button type="button" onClick={() => onOpenTask(task._id)} className="flex w-full flex-wrap items-baseline justify-between gap-x-3 rounded-sm px-1 py-1 text-left text-sm hover:bg-brand-soft">
+                  <span className="min-w-0">
+                    {task.title} <span className="text-xs text-muted">{task.reason}</span>
+                  </span>
+                  <span className="shrink-0 text-2xs text-muted">{duration(task.days)} bloqueada</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Section title="Dónde se detiene el trabajo" description="Tareas abiertas en cada columna y cuánto llevan ahí, en general.">

@@ -4,6 +4,7 @@ import type { ITask } from "../models/Task"
 import { Task } from "../models/Task"
 import { recordBoardActivity } from "./boardActivity"
 import { createNotification } from "./notifyUsers"
+import { afterMove, emitTask, markReviewRequested, moveProblem, setStatus, submitProblems } from "./taskFlow"
 
 export async function runAutomations(
     req: Request,
@@ -30,12 +31,12 @@ export async function runAutomations(
 
             switch (rule.action) {
                 case "request_review": {
-                    if (task.reviewStatus !== "approved") {
-                        task.reviewStatus = "pending"
-                        await task.save()
-                        req.io
-                            ?.to(`board:${board._id}`)
-                            .emit("task:updated", task)
+                    if (task.reviewStatus !== "approved" && task.reviewStatus !== "pending") {
+                        const current = await Task.findById(task._id)
+                        if (!current || submitProblems(board, current).length) break
+                        const fresh = await markReviewRequested(current)
+                        task.reviewStatus = fresh.reviewStatus
+                        emitTask(req, fresh)
                     }
                     break
                 }
@@ -47,25 +48,18 @@ export async function runAutomations(
                     )
                     if (!targetColumn) break
                     if (task.status === rule.actionValue) break
-                    const fromStatus = task.status
-                    task.status = rule.actionValue
-                    task.order = await Task.countDocuments({
-                        board: board._id,
-                        status: rule.actionValue,
+                    const fresh = await Task.findById(task._id)
+                    if (!fresh) break
+                    if (await moveProblem(board, fresh, targetColumn.key)) break
+                    const fromStatus = fresh.status
+                    await setStatus(board, fresh, targetColumn.key)
+                    await fresh.save()
+                    task.status = fresh.status
+                    emitTask(req, fresh)
+                    await afterMove(req, board, fresh, fromStatus, {
+                        automated: true,
+                        message: `Una automatización movió "${fresh.title}" a "${targetColumn.name}"`,
                     })
-                    await task.save()
-                    req.io?.to(`board:${board._id}`).emit("task:updated", task)
-                    if (req.userId) {
-                        await recordBoardActivity(req, {
-                            boardId: board._id.toString(),
-                            userId: req.userId,
-                            action: "task.moved",
-                            entityType: "task",
-                            entityId: task._id.toString(),
-                            message: `Una automatización movió "${task.title}" a "${targetColumn.name}"`,
-                            metadata: { fromStatus, toStatus: task.status, priority: task.priority, automated: true },
-                        })
-                    }
                     break
                 }
 

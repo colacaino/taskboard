@@ -9,6 +9,7 @@ test("el informe de evidencias se descarga como PDF, de una tarea y del tablero"
   const create = page.getByRole("dialog", { name: "Nuevo tablero" })
   await create.getByLabel("Nombre").fill("Mantención planta")
   await create.getByText("Mi equipo").click()
+  await create.getByRole("button", { name: "Opciones avanzadas" }).click()
   await create.getByLabel("Clave para unirse").fill("clave123")
   await create.getByRole("button", { name: "Crear tablero" }).click()
   await page.getByRole("link", { name: "Mantención planta" }).click()

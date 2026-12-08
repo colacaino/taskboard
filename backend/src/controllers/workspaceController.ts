@@ -379,6 +379,22 @@ export const listInvitations = async (req: Request, res: Response): Promise<void
     }
 }
 
+export const revokeInvitation = async (req: Request, res: Response): Promise<void> => {
+    try {
+        const { id, invitationId } = req.params
+        const { workspace, membership } = await getWorkspaceAndMember(id, uid(req))
+        if (!workspace) { res.status(404).json({ error: "Workspace no encontrado" }); return }
+        if (!hasRole(membership, "workspace_admin")) {
+            res.status(403).json({ error: "Sin permiso" }); return
+        }
+        const result = await WorkspaceInvitation.updateOne({ _id: invitationId, workspace: id, status: "pending" }, { status: "expired" })
+        if (!result.matchedCount) { res.status(404).json({ error: "Esa invitación ya no está pendiente" }); return }
+        res.status(200).json({ message: "Invitación anulada" })
+    } catch (error) {
+        res.status(500).json({ error: "Error interno del servidor" })
+    }
+}
+
 export const getInvitationByToken = async (req: Request, res: Response): Promise<void> => {
     try {
         const { token } = req.params

@@ -35,7 +35,7 @@ export const getBoardInsights = async (req: Request, res: Response): Promise<voi
     const now = Date.now()
     const since = new Date(now - 180 * DAY)
     const [tasks, events] = await Promise.all([
-      Task.find({ board: board._id }).select("title status assignees dueDate reviewStatus evidence createdAt updatedAt clientReview").lean(),
+      Task.find({ board: board._id }).select("title status assignees dueDate reviewStatus evidence createdAt updatedAt clientReview startedAt workSessions timeEstimate timeSpent blocked").lean(),
       BoardActivity.find({
         board: board._id,
         createdAt: { $gte: since },
@@ -170,6 +170,35 @@ export const getBoardInsights = async (req: Request, res: Response): Promise<voi
     const average = assignedPeople.length ? assignedPeople.reduce((sum, person) => sum + person.open, 0) / assignedPeople.length : 0
     const workload = people.map((person) => ({ ...person, heavy: assignedPeople.length > 1 && person.open >= 4 && person.open >= average * 1.75 }))
 
+    const monthAgo = now - 30 * DAY
+    const startedRecently = tasks.filter((task) => task.startedAt && task.startedAt.getTime() >= monthAgo)
+    const waitHours = startedRecently.map((task) => (task.startedAt!.getTime() - task.createdAt.getTime()) / HOUR)
+    let activeMinutes = 0
+    for (const task of tasks) {
+      for (const session of task.workSessions ?? []) {
+        const start = session.startedAt.getTime()
+        if (start < monthAgo) continue
+        activeMinutes += session.endedAt ? session.minutes : Math.min(24 * 60, Math.max(0, (now - start) / 60_000))
+      }
+    }
+    const notStarted = open
+      .filter((task) => task.assignees.length > 0 && !task.startedAt && !(task.workSessions ?? []).length && !(task.timeSpent > 0))
+      .map((task) => ({ _id: String(task._id), title: task.title, days: (now - task.createdAt.getTime()) / DAY }))
+      .sort((a, b) => b.days - a.days)
+    const estimated = tasks.filter((task) => isDone(task.status) && task.timeEstimate > 0 && task.timeSpent > 0)
+    const blockedTasks = open
+      .filter((task) => task.blocked)
+      .map((task) => ({
+        _id: String(task._id),
+        title: task.title,
+        kind: task.blocked!.kind,
+        reason: task.blocked!.reason,
+        days: (now - new Date(task.blocked!.since).getTime()) / DAY,
+      }))
+      .sort((a, b) => b.days - a.days)
+    const blockedByKind: Record<string, number> = { material: 0, dependency: 0, decision: 0, other: 0 }
+    for (const item of blockedTasks) blockedByKind[item.kind] = (blockedByKind[item.kind] ?? 0) + 1
+
     const evidenceColumns = new Set(columns.filter((column) => column.requiresEvidence).map((column) => column.key))
     const needEvidence = tasks.filter((task) => evidenceColumns.has(task.status))
     const photos = tasks.flatMap((task) => task.evidence ?? []).filter((file) => file.mimeType?.startsWith("image/"))
@@ -198,6 +227,23 @@ export const getBoardInsights = async (req: Request, res: Response): Promise<voi
         medianHours: round(median(reviewHours)),
         waiting: waiting.slice(0, 5).map((item) => ({ ...item, days: round(item.days) })),
         waitingCount: waiting.length,
+      },
+      time: {
+        startedCount: startedRecently.length,
+        waitMedianHours: round(median(waitHours)),
+        activeMinutes: Math.round(activeMinutes),
+        notStartedCount: notStarted.length,
+        notStarted: notStarted.slice(0, 5).map((item) => ({ ...item, days: round(item.days) })),
+        estimate: {
+          tasks: estimated.length,
+          estimatedMinutes: estimated.reduce((sum, task) => sum + task.timeEstimate, 0),
+          spentMinutes: estimated.reduce((sum, task) => sum + task.timeSpent, 0),
+        },
+      },
+      blocked: {
+        count: blockedTasks.length,
+        byKind: blockedByKind,
+        tasks: blockedTasks.slice(0, 5).map((item) => ({ ...item, days: round(item.days) })),
       },
       columns: columnStats,
       bottleneck: bottleneck ? bottleneck.key : null,

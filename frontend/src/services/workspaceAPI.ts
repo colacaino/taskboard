@@ -68,6 +68,8 @@ export const workspaceAPI = {
             `/workspaces/${id}/invitations`,
             data,
         ).then((r) => r.data),
+    revokeInvitation: (id: string, invitationId: string) =>
+        api.delete(`/workspaces/${id}/invitations/${invitationId}`).then((r) => r.data),
     getInvitationByToken: (token: string) =>
         api.get<WorkspaceInvitation>(`/invitations/${token}`).then((r) => r.data),
     acceptInvitation: (token: string) =>

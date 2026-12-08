@@ -28,6 +28,7 @@ import { workspaceAPI } from "../../services/workspaceAPI"
 import { getApiErrorMessage } from "../../utils/httpError"
 import { Avatar, Button, Field, IconButton, Input, Logo, Menu, MenuItem, MenuLabel, MenuSeparator, Modal, cn } from "../ui"
 import { NotificationBell, NotificationsProvider } from "./NotificationBell"
+import { ActiveWork } from "./ActiveWork"
 
 const PLAN_LABEL: Record<string, string> = { free: "Gratis", pro: "Pro", team: "Team", enterprise: "Enterprise", pilot: "Piloto" }
 
@@ -263,6 +264,7 @@ const SidebarContent = ({ onNavigate }: { onNavigate?: () => void }) => {
         )}
       </nav>
       <div className="mt-auto flex flex-col gap-3">
+        <ActiveWork onNavigate={onNavigate} />
         <PlanUsage />
         <UserMenu />
       </div>

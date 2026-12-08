@@ -1,6 +1,7 @@
 import { Pressable, View } from "react-native"
-import { CalendarDays, Camera, CheckSquare, Link2, Timer } from "lucide-react-native"
-import { Avatar, ReviewStamp, Text } from "./ui"
+import { Ban, CalendarDays, Camera, CheckSquare, Link2, Timer } from "lucide-react-native"
+import { Avatar, Chip, ReviewStamp, Text } from "./ui"
+import { openSessions, responsibleOf } from "@/lib/taskState"
 import { radius, useTheme } from "@/lib/theme"
 import type { Task } from "@/lib/types"
 
@@ -28,7 +29,9 @@ export const TaskCard = ({
   const theme = useTheme()
   const checklistDone = task.checklist.filter((item) => item.done).length
   const overdue = isOverdue(task, Boolean(done))
-  const running = Boolean(task.timerStartTime)
+  const running = openSessions(task).length > 0 || Boolean(task.timerStartTime)
+  const responsible = responsibleOf(task)
+  const people = responsible ? [responsible, ...task.assignees.filter((id) => id !== responsible)] : task.assignees
   return (
     <Pressable
       accessibilityRole="button"
@@ -57,6 +60,8 @@ export const TaskCard = ({
         </Text>
       )}
       <ReviewStamp status={task.reviewStatus} />
+      {task.blocked && <Chip label="Bloqueada" bg={theme.dangerSoft} fg={theme.danger} icon={<Ban size={12} color={theme.danger} />} />}
+      {!responsible && !done && <Chip label="Sin responsable" bg={theme.sunken} fg={theme.muted} />}
       <Text variant="label" style={{ fontSize: 15, lineHeight: 20, textDecorationLine: done ? "line-through" : "none", color: done ? theme.muted : theme.ink }}>
         {task.title}
       </Text>
@@ -90,7 +95,7 @@ export const TaskCard = ({
           </Meta>
         )}
         <View style={{ flexDirection: "row", marginLeft: "auto" }}>
-          {task.assignees.slice(0, 3).map((id, index) => (
+          {people.slice(0, 3).map((id, index) => (
             <View key={id} style={{ marginLeft: index ? -6 : 0, borderRadius: 14, borderWidth: 2, borderColor: theme.surface }}>
               <Avatar name={names[id]} size={24} />
             </View>

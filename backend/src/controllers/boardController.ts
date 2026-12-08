@@ -1,5 +1,6 @@
 import type { Request, Response } from "express"
 import bcrypt from "bcryptjs"
+import crypto from "crypto"
 import mongoose from "mongoose"
 import { Board, type IBoard } from "../models/Board"
 import { BoardActivity } from "../models/BoardActivity"
@@ -12,6 +13,9 @@ import { deleteStoredFiles, enforceStorageLimit, uploadedFileUrl } from "../util
 import { Workspace } from "../models/Workspace"
 import { WorkspaceMember } from "../models/WorkspaceMember"
 import { checkAutomationLimit, checkBoardLimit } from "../utils/planLimits"
+import { closeOpenSessions } from "../utils/taskFlow"
+import { createNotification } from "../utils/notifyUsers"
+import { User } from "../models/User"
 
 const AUTOMATION_TRIGGERS = ["task.moved", "task.approved", "task.assigned"]
 const AUTOMATION_ACTIONS = ["request_review", "move_task", "notify_assignees", "record_activity"]
@@ -90,6 +94,118 @@ const emitBoardEvent = (req: Request, boardId: string, event: string, payload: u
   req.io?.to(boardRoom(boardId)).emit(event, payload)
 }
 
+const workspacePeople = async (workspaceId: mongoose.Types.ObjectId, raw: unknown, exceptUserId: string): Promise<mongoose.Types.ObjectId[]> => {
+  if (!Array.isArray(raw)) return []
+  const wanted = Array.from(new Set(raw.map((id) => String(id)))).filter((id) => mongoose.isValidObjectId(id) && id !== exceptUserId).slice(0, 200)
+  if (wanted.length === 0) return []
+  const memberships = await WorkspaceMember.find({ workspace: workspaceId, user: { $in: wanted } }).select("user").lean()
+  return memberships.map((membership) => membership.user as mongoose.Types.ObjectId)
+}
+
+const notifyAddedToBoard = async (req: Request, board: IBoard, userIds: string[]) => {
+  if (userIds.length === 0) return
+  const author = await User.findById(req.userId).select("name").lean()
+  for (const id of userIds) {
+    await createNotification({
+      userId: id,
+      sentBy: req.userId,
+      title: "Te sumaron a un tablero",
+      message: `${author?.name ?? "Alguien"} te agregó al tablero "${board.name}".`,
+      kind: "info",
+      entityType: "board",
+      entityId: board._id.toString(),
+      req,
+    })
+  }
+}
+
+export const getBoardCandidates = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const board = await Board.findById(req.params.id)
+    if (!board) {
+      res.status(404).json({ error: "Tablero no encontrado" })
+      return
+    }
+    if (!userCanManageBoard(board, req.userId)) {
+      res.status(403).json({ error: "Solo el dueño o un supervisor pueden agregar personas" })
+      return
+    }
+    if (!board.workspaceId) {
+      res.status(200).json([])
+      return
+    }
+    const inside = new Set([board.owner, ...board.members, ...board.observers, ...(board.supervisors || [])].map(String))
+    const memberships = await WorkspaceMember.find({ workspace: board.workspaceId }).populate("user", "name email").lean()
+    const people = memberships
+      .map((membership) => membership.user as unknown as { _id: mongoose.Types.ObjectId; name: string; email: string } | null)
+      .filter((person): person is { _id: mongoose.Types.ObjectId; name: string; email: string } => Boolean(person) && !inside.has(String(person!._id)))
+      .map((person) => ({ id: person._id.toString(), name: person.name, email: person.email }))
+      .sort((a, b) => a.name.localeCompare(b.name, "es"))
+    res.status(200).json(people)
+  } catch (error) {
+    console.error("Error al listar personas disponibles:", error)
+    res.status(500).json({ error: "Error interno del servidor" })
+  }
+}
+
+export const addBoardMembers = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params
+    const board = await Board.findById(id)
+    if (!board) {
+      res.status(404).json({ error: "Tablero no encontrado" })
+      return
+    }
+    if (!userCanManageBoard(board, req.userId)) {
+      res.status(403).json({ error: "Solo el dueño o un supervisor pueden agregar personas" })
+      return
+    }
+    if (board.isPersonal || !board.workspaceId) {
+      res.status(400).json({ error: "A este tablero solo se entra con el código y la clave." })
+      return
+    }
+    const inside = new Set([board.owner, ...board.members, ...board.observers, ...(board.supervisors || [])].map(String))
+    const people = (await workspacePeople(board.workspaceId, req.body?.userIds, String(req.userId))).filter((person) => !inside.has(person.toString()))
+    if (people.length === 0) {
+      res.status(400).json({ error: "Elige al menos una persona de tu empresa que aún no esté en el tablero." })
+      return
+    }
+    const added = new Set(people.map(String))
+    board.members.push(...(people as any[]))
+    board.removedUsers = (board.removedUsers || []).filter((entry) => !added.has(entry.toString())) as any
+    await board.save()
+    emitBoardEvent(req, id, "board:updated", board)
+    await refreshWhiteboardAccess(req.io, board)
+    await recordBoardActivity(req, {
+      boardId: id,
+      userId: req.userId,
+      action: "membership.added",
+      entityType: "membership",
+      message: people.length === 1 ? "Agregó a una persona al tablero" : `Agregó a ${people.length} personas al tablero`,
+      metadata: { memberIds: [...added] },
+    })
+    await notifyAddedToBoard(req, board, [...added])
+    res.status(200).json({ added: [...added] })
+  } catch (error) {
+    console.error("Error al agregar personas:", error)
+    res.status(500).json({ error: "Error interno del servidor" })
+  }
+}
+
+const releaseTasksOf = async (req: Request, board: IBoard, memberId: string): Promise<number> => {
+  const affected = await Task.find({ board: board._id, assignees: new mongoose.Types.ObjectId(memberId) })
+  let orphaned = 0
+  for (const found of affected) {
+    const { task } = await closeOpenSessions(found, memberId)
+    task.assignees = task.assignees.filter((entry) => entry.toString() !== memberId)
+    await task.save()
+    const column = board.columns.find((entry) => entry.key === task.status)
+    if (task.assignees.length === 0 && !column?.isDoneColumn) orphaned += 1
+    emitBoardEvent(req, board._id.toString(), "task:updated", task)
+  }
+  return orphaned
+}
+
 export const getUserBoards = async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.userId
@@ -106,7 +222,8 @@ export const getUserBoards = async (req: Request, res: Response): Promise<void> 
 
 export const createBoard = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, description, isPersonal, password, boardType, template, workspaceId } = req.body
+    const { name, description, isPersonal, boardType, template, workspaceId } = req.body
+    let password = typeof req.body.password === "string" && req.body.password.trim() ? req.body.password : undefined
     const userId = req.userId
 
     if (typeof name !== "string" || !name.trim()) {
@@ -148,10 +265,14 @@ export const createBoard = async (req: Request, res: Response): Promise<void> =>
     const type: IBoard["boardType"] = requestedType || (isPersonal ? "personal" : "team")
     const personal = type === "personal"
 
+    if (!personal && !password && workspace) password = crypto.randomBytes(24).toString("hex")
+
     if (!personal && !password) {
       res.status(400).json({ error: "La contrasena es requerida para tableros compartidos" })
       return
     }
+
+    const invited = personal || !workspace ? [] : await workspacePeople(workspace._id, req.body.memberIds, String(userId))
 
     if (!personal && String(password).trim().length < 6) {
       res.status(400).json({ error: "La clave del tablero debe tener al menos 6 caracteres" })
@@ -171,7 +292,7 @@ export const createBoard = async (req: Request, res: Response): Promise<void> =>
       boardType: type,
       password: hashedPassword,
       owner: userId,
-      members: [userId],
+      members: [userId, ...invited],
       observers: [],
       supervisors: type === "supervised" ? [userId] : [],
       columnManagers: [userId],
@@ -189,6 +310,7 @@ export const createBoard = async (req: Request, res: Response): Promise<void> =>
       message: `Creó el tablero "${board.name}"`,
       metadata: { boardType: board.boardType, isPersonal: board.isPersonal },
     })
+    await notifyAddedToBoard(req, board, invited.map(String))
 
     res.status(201).json(board)
   } catch (error) {
@@ -230,10 +352,11 @@ export const getBoardById = async (req: Request, res: Response): Promise<void> =
 export const updateBoard = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params
-    const { name, description, password } = req.body as {
+    const { name, description, password, requireApprovalToClose } = req.body as {
       name?: string
       description?: string
       password?: string
+      requireApprovalToClose?: boolean
     }
     const userId = req.userId
 
@@ -269,6 +392,8 @@ export const updateBoard = async (req: Request, res: Response): Promise<void> =>
       }
       board.description = trimmedDescription || undefined
     }
+
+    if (typeof requireApprovalToClose === "boolean") board.requireApprovalToClose = requireApprovalToClose
 
     if (typeof password === "string" && !board.isPersonal) {
       const trimmedPassword = password.trim()
@@ -764,14 +889,7 @@ export const updateBoardObserver = async (req: Request, res: Response): Promise<
     }
     await board.save()
 
-    if (observer) {
-      const affected = await Task.find({ board: board._id, assignees: objectId })
-      for (const task of affected) {
-        task.assignees = task.assignees.filter(isNot)
-        await task.save()
-        emitBoardEvent(req, id, "task:updated", task)
-      }
-    }
+    const orphanedTasks = observer ? await releaseTasksOf(req, board, memberId) : 0
 
     emitBoardEvent(req, id, "board:updated", board)
     await refreshWhiteboardAccess(req.io, board)
@@ -785,7 +903,7 @@ export const updateBoardObserver = async (req: Request, res: Response): Promise<
       metadata: { memberId, observer },
     })
 
-    res.status(200).json({ observers: board.observers, members: board.members })
+    res.status(200).json({ observers: board.observers, members: board.members, orphanedTasks })
   } catch (error) {
     console.error("Error al actualizar observadores:", error)
     res.status(500).json({ error: "Error interno del servidor" })
@@ -1152,10 +1270,11 @@ const detachFromBoard = async (req: Request, board: IBoard, memberId: string) =>
   board.supervisors = (board.supervisors || []).filter(isNot)
   board.columnManagers = (board.columnManagers || []).filter(isNot)
   await board.save()
-  await Task.updateMany({ board: board._id }, { $pull: { assignees: new mongoose.Types.ObjectId(memberId) } })
+  const orphanedTasks = await releaseTasksOf(req, board, memberId)
 
   req.io?.in(`user:${memberId}`).socketsLeave(boardRoom(board._id.toString()))
   emitBoardEvent(req, board._id.toString(), "board:updated", board)
+  return orphanedTasks
 }
 
 export const removeBoardMember = async (req: Request, res: Response): Promise<void> => {
@@ -1180,16 +1299,17 @@ export const removeBoardMember = async (req: Request, res: Response): Promise<vo
     }
 
     board.removedUsers = [...(board.removedUsers || []), new mongoose.Types.ObjectId(memberId)] as any
-    await detachFromBoard(req, board, memberId)
+    const orphanedTasks = await detachFromBoard(req, board, memberId)
     await recordBoardActivity(req, {
       boardId: id,
       userId: req.userId,
       action: "membership.removed",
       entityType: "membership",
       entityId: memberId,
-      message: "Quitó a una persona del tablero",
+      message: orphanedTasks ? `Quitó a una persona del tablero. Quedaron ${orphanedTasks} tareas sin responsable` : "Quitó a una persona del tablero",
+      metadata: { orphanedTasks },
     })
-    res.status(200).json({ message: "Persona quitada del tablero" })
+    res.status(200).json({ message: "Persona quitada del tablero", orphanedTasks })
   } catch (error) {
     console.error("Error al quitar miembro:", error)
     res.status(500).json({ error: "Error interno del servidor" })
@@ -1210,15 +1330,28 @@ export const leaveBoard = async (req: Request, res: Response): Promise<void> => 
       return
     }
 
-    await detachFromBoard(req, board, userId)
+    const orphanedTasks = await detachFromBoard(req, board, userId)
     await recordBoardActivity(req, {
       boardId: id,
       userId,
       action: "membership.left",
       entityType: "membership",
       entityId: userId,
-      message: "Salió del tablero",
+      message: orphanedTasks ? `Salió del tablero. Quedaron ${orphanedTasks} tareas sin responsable` : "Salió del tablero",
+      metadata: { orphanedTasks },
     })
+    if (orphanedTasks) {
+      await createNotification({
+        userId: board.owner.toString(),
+        sentBy: userId,
+        title: "Tareas sin responsable",
+        message: `Una persona salió de "${board.name}" y ${orphanedTasks === 1 ? "quedó 1 tarea" : `quedaron ${orphanedTasks} tareas`} sin responsable.`,
+        kind: "warning",
+        entityType: "board",
+        entityId: board._id.toString(),
+        req,
+      })
+    }
     res.status(200).json({ message: "Saliste del tablero" })
   } catch (error) {
     console.error("Error al salir del tablero:", error)

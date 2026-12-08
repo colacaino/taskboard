@@ -18,6 +18,7 @@ test("dependencias, observadores y vista recordada", async ({ page, browser }) =
   const create = page.getByRole("dialog", { name: "Nuevo tablero" })
   await create.getByLabel("Nombre").fill("Obra Los Andes")
   await create.getByText("Mi equipo").click()
+  await create.getByRole("button", { name: "Opciones avanzadas" }).click()
   await create.getByLabel("Clave para unirse").fill("clave123")
   await create.getByRole("button", { name: "Crear tablero" }).click()
   await page.getByRole("link", { name: "Obra Los Andes" }).click()

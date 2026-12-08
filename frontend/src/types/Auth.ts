@@ -89,6 +89,8 @@ export interface AppNotification {
   title: string
   message: string
   kind: "info" | "warning" | "success" | "admin"
+  entityType?: "task" | "board" | "comment"
+  entityId?: string
   isRead: boolean
   createdAt: string
   updatedAt: string

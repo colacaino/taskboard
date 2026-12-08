@@ -17,6 +17,7 @@ export const BoardSettingsModal = ({ open, onClose, board, onSaved }: BoardSetti
   const [name, setName] = useState(board.name)
   const [description, setDescription] = useState(board.description ?? "")
   const [password, setPassword] = useState("")
+  const [approvalToClose, setApprovalToClose] = useState(Boolean(board.requireApprovalToClose))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -25,9 +26,10 @@ export const BoardSettingsModal = ({ open, onClose, board, onSaved }: BoardSetti
       setName(board.name)
       setDescription(board.description ?? "")
       setPassword("")
+      setApprovalToClose(Boolean(board.requireApprovalToClose))
       setError(null)
     }
-  }, [open, board.name, board.description])
+  }, [open, board.name, board.description, board.requireApprovalToClose])
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -39,6 +41,7 @@ export const BoardSettingsModal = ({ open, onClose, board, onSaved }: BoardSetti
       const updated = await boardAPI.update(board._id, {
         name: name.trim(),
         description: description.trim(),
+        requireApprovalToClose: approvalToClose,
         ...(password.trim() ? { password: password.trim() } : {}),
       })
       onSaved(updated)
@@ -73,6 +76,17 @@ export const BoardSettingsModal = ({ open, onClose, board, onSaved }: BoardSetti
         <Field label="Descripción" hint="Opcional">
           {(props) => <Textarea {...props} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />}
         </Field>
+        {!board.isPersonal && (
+          <label className="flex items-start gap-2.5 rounded-md border border-line px-3 py-2.5 text-sm">
+            <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand)]" checked={approvalToClose} onChange={(e) => setApprovalToClose(e.target.checked)} />
+            <span>
+              <span className="font-medium">Cerrar solo con aprobación</span>
+              <span className="mt-0.5 block text-xs text-muted">
+                Una tarea no puede pasar a una columna final hasta que el dueño o un supervisor la apruebe. Vale para arrastrar, editar, la app móvil y las automatizaciones.
+              </span>
+            </span>
+          </label>
+        )}
         {!board.isPersonal && (
           <Field label="Clave nueva para unirse" hint="Déjala vacía para mantener la actual. Quienes ya están en el tablero no se ven afectados.">
             {(props) => <Input {...props} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />}

@@ -3,16 +3,19 @@ import { Check, FileCheck2 } from "lucide-react-native"
 import { Text } from "./ui"
 import { moveBlocker } from "@/lib/useBoard"
 import { radius, strongColumn, useTheme } from "@/lib/theme"
-import type { BoardColumn, Task } from "@/lib/types"
+import { columnNeedsEvidence } from "@/lib/taskState"
+import type { Board, BoardColumn, Task } from "@/lib/types"
 
 export const MoveSheet = ({
   task,
   columns,
   tasks,
+  board,
   onClose,
   onMove,
 }: {
   task: Task | null
+  board?: Board
   columns: BoardColumn[]
   tasks: Task[]
   onClose: () => void
@@ -33,7 +36,7 @@ export const MoveSheet = ({
           <View style={{ gap: 8, marginTop: 4 }}>
             {columns.map((column) => {
               const current = column.key === task.status
-              const blocker = current ? null : moveBlocker(task, column, tasks, columns)
+              const blocker = current ? null : moveBlocker(task, column, tasks, columns, board)
               return (
                 <Pressable
                   key={column.key}
@@ -62,7 +65,7 @@ export const MoveSheet = ({
                       </Text>
                     )}
                   </View>
-                  {current ? <Check size={18} color={theme.brand} /> : column.requiresEvidence || column.isDoneColumn ? <FileCheck2 size={16} color={theme.brandInk} /> : null}
+                  {current ? <Check size={18} color={theme.brand} /> : columnNeedsEvidence(board, column) ? <FileCheck2 size={16} color={theme.brandInk} /> : null}
                 </Pressable>
               )
             })}

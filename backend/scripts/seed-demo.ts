@@ -180,7 +180,12 @@ const seed = async () => {
       title: "Hormigonado losa piso 5",
       description: "Coordinar camión mixer y bomba. Registrar probetas.",
       status: "en-curso", priority: "high", board: obra._id, createdBy: supervisor._id, order: 0, assignees: [supervisor._id, member._id], tags: ["estructura"],
-      timeEstimate: 480, timeSpent: 210, timerStartTime: new Date(Date.now() - 25 * 60_000),
+      timeEstimate: 480, timeSpent: 210, responsible: supervisor._id, startedAt: new Date(Date.now() - 2 * 86_400_000),
+      workSessions: [
+        { user: supervisor._id, startedAt: new Date(Date.now() - 2 * 86_400_000), endedAt: new Date(Date.now() - 2 * 86_400_000 + 150 * 60_000), minutes: 150 },
+        { user: member._id, startedAt: new Date(Date.now() - 86_400_000), endedAt: new Date(Date.now() - 86_400_000 + 60 * 60_000), minutes: 60 },
+        { user: member._id, startedAt: new Date(Date.now() - 25 * 60_000), endedAt: null, minutes: 0 },
+      ],
       checklist: [check("Moldaje revisado", true), check("Armadura aprobada por ITO", true), check("Probetas tomadas", false)],
     },
     {

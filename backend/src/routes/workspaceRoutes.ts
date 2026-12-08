@@ -12,6 +12,7 @@ import {
     updateMemberRole,
     listWorkspaceBoards,
     createInvitation,
+  revokeInvitation,
     listInvitations,
     getInvitationByToken,
     acceptInvitation,
@@ -22,6 +23,7 @@ const router = Router()
 
 router.param("id", validateObjectIdParam)
 router.param("memberId", validateObjectIdParam)
+router.param("invitationId", validateObjectIdParam)
 
 router.use(authMiddleware)
 
@@ -39,6 +41,7 @@ router.patch("/:id/members/:memberId/role", updateMemberRole)
 
 router.get("/:id/invitations", listInvitations)
 router.post("/:id/invitations", createInvitation)
+router.delete("/:id/invitations/:invitationId", revokeInvitation)
 
 router.get("/:id/limits", getWorkspaceLimitsInfo)
 

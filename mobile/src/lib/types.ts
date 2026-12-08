@@ -29,6 +29,7 @@ export interface Board {
   observers: Ref[]
   supervisors: Ref[]
   columns: BoardColumn[]
+  requireApprovalToClose?: boolean
   updatedAt: string
 }
 
@@ -87,6 +88,24 @@ export interface ClientReview {
   decidedAt?: string
 }
 
+export interface WorkSession {
+  _id: string
+  user: string
+  startedAt: string
+  endedAt?: string | null
+  minutes: number
+}
+
+export type BlockKind = "material" | "dependency" | "decision" | "other"
+
+export interface TaskBlock {
+  kind: BlockKind
+  reason: string
+  since: string
+  by: string
+  helper?: string
+}
+
 export interface Task {
   _id: string
   title: string
@@ -98,6 +117,17 @@ export interface Task {
   dueDate?: string
   tags: string[]
   assignees: string[]
+  createdBy?: string
+  responsible?: string | null
+  workSessions?: WorkSession[]
+  startedAt?: string
+  completedAt?: string | null
+  reviewRequestedAt?: string
+  reviewedAt?: string
+  reviewedBy?: string
+  reviewNote?: string
+  blocked?: TaskBlock | null
+  evidenceHint?: string
   checklist: ChecklistItem[]
   evidence: Attachment[]
   attachments: Attachment[]
@@ -108,6 +138,7 @@ export interface Task {
   reviewStatus?: ReviewStatus
   clientReview?: ClientReview
   dependsOn?: string[]
+  createdAt?: string
   updatedAt: string
 }
 

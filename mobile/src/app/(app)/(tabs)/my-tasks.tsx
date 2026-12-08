@@ -9,6 +9,8 @@ import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { useTheme } from "@/lib/theme"
 import type { Board, Task } from "@/lib/types"
+import { refId } from "@/lib/types"
+import { sessionOf } from "@/lib/taskState"
 import { useLoader } from "@/lib/useLoader"
 
 type Filter = "open" | "review" | "done"
@@ -37,12 +39,28 @@ export default function MyTasksScreen() {
     if (!loader.data) return []
     const boards = new Map<string, Board>(loader.data.boards.map((board) => [board._id, board]))
     const isDone = (task: Task) => Boolean(boards.get(task.board)?.columns.find((column) => column.key === task.status)?.isDoneColumn)
+    const me = user?.id
+    const mine = (task: Task) => Boolean(me && (task.assignees.includes(me) || task.createdBy === me))
+    const iReview = (task: Task) => {
+      const board = boards.get(task.board)
+      return Boolean(me && board && (refId(board.owner) === me || board.supervisors.some((entry) => refId(entry) === me)))
+    }
     const list = loader.data.tasks.filter((task) =>
-      filter === "done" ? isDone(task) : filter === "review" ? task.reviewStatus === "pending" : !isDone(task),
+      filter === "done" ? isDone(task) && mine(task) : filter === "review" ? task.reviewStatus === "pending" && !isDone(task) && (iReview(task) || mine(task)) : !isDone(task) && mine(task),
     )
+    if (filter === "review") {
+      const waiting = (task: Task) => task.reviewRequestedAt ?? task.updatedAt
+      const toDecide = list.filter(iReview).sort((a, b) => waiting(a).localeCompare(waiting(b)))
+      const sent = list.filter((task) => !iReview(task))
+      return [
+        { key: "decidir", title: "Esperan tu decisión", data: toDecide },
+        { key: "enviadas", title: "Enviadas por ti, esperando respuesta", data: sent },
+      ].filter((group) => group.data.length)
+    }
     if (filter !== "open") return [{ key: filter, title: "", data: list }]
     const today = startOfDay()
     const groups: { key: string; title: string; data: Task[] }[] = [
+      { key: "ahora", title: "En marcha o devueltas", data: [] },
       { key: "atrasadas", title: "Atrasadas", data: [] },
       { key: "hoy", title: "Para hoy", data: [] },
       { key: "semana", title: "Esta semana", data: [] },
@@ -50,13 +68,14 @@ export default function MyTasksScreen() {
     ]
     for (const task of list) {
       const due = task.dueDate ? new Date(task.dueDate).getTime() : null
-      if (due !== null && due < today) groups[0].data.push(task)
-      else if (due !== null && due < startOfDay(1)) groups[1].data.push(task)
-      else if (due !== null && due < startOfDay(7)) groups[2].data.push(task)
-      else groups[3].data.push(task)
+      if (sessionOf(task, me) || task.reviewStatus === "rejected") groups[0].data.push(task)
+      else if (due !== null && due < today) groups[1].data.push(task)
+      else if (due !== null && due < startOfDay(1)) groups[2].data.push(task)
+      else if (due !== null && due < startOfDay(7)) groups[3].data.push(task)
+      else groups[4].data.push(task)
     }
     return groups.filter((group) => group.data.length)
-  }, [loader.data, filter])
+  }, [loader.data, filter, user?.id])
 
   const boardName = (task: Task) => loader.data?.boards.find((board) => board._id === task.board)?.name
   const names = { ...(loader.data?.names ?? {}), ...(user ? { [user.id]: user.name } : {}) }
@@ -68,7 +87,7 @@ export default function MyTasksScreen() {
           {(
             [
               ["open", "Pendientes"],
-              ["review", "En revisión"],
+              ["review", "Revisión"],
               ["done", "Terminadas"],
             ] as const
           ).map(([value, label]) => (
@@ -111,7 +130,13 @@ export default function MyTasksScreen() {
               <EmptyState
                 icon={<ListChecks color={theme.brand} size={26} />}
                 title={filter === "open" ? "Nada pendiente" : filter === "review" ? "Nada esperando revisión" : "Aún no terminas tareas"}
-                body={filter === "open" ? "Cuando te asignen una tarea en cualquier tablero, aparecerá aquí." : undefined}
+                body={
+                  filter === "open"
+                    ? "Cuando te asignen una tarea en cualquier tablero, aparecerá aquí."
+                    : filter === "review"
+                      ? "Aquí verás las tareas que esperan tu aprobación y las que enviaste a revisar."
+                      : undefined
+                }
               />
             )
           }

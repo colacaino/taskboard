@@ -1,6 +1,6 @@
 import { Platform } from "react-native"
 import * as SecureStore from "expo-secure-store"
-import type { Board, BoardInsights, BoardMember, BoardSummary, Notification, Task, User } from "./types"
+import type { BlockKind, Board, BoardInsights, BoardMember, BoardSummary, Notification, Task, User } from "./types"
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL || "http://localhost:5001/api").replace(/\/$/, "")
 export const WEB_URL = (process.env.EXPO_PUBLIC_WEB_URL || "http://localhost:5174").replace(/\/$/, "")
@@ -102,11 +102,15 @@ export const api = {
   createTask: (boardId: string, title: string, status?: string) =>
     request<Task>(`/tasks/board/${boardId}`, { method: "POST", body: json({ title, description: "", priority: "medium", status }) }),
   updateTask: (id: string, data: Partial<Pick<Task, "status" | "checklist" | "title" | "description" | "assignees">>) => request<Task>(`/tasks/${id}`, { method: "PUT", body: json(data) }),
-  toggleTimer: (id: string) => request<Task>(`/tasks/${id}/timer`, { method: "POST" }),
+  startTask: (id: string) => request<{ task: Task; paused: { _id: string; title: string }[] }>(`/tasks/${id}/start`, { method: "POST" }),
+  pauseTask: (id: string) => request<Task>(`/tasks/${id}/pause`, { method: "POST" }),
+  takeTask: (id: string) => request<Task>(`/tasks/${id}/take`, { method: "POST" }),
+  blockTask: (id: string, reason: string, kind: BlockKind) => request<Task>(`/tasks/${id}/block`, { method: "POST", body: json({ reason, kind }) }),
+  unblockTask: (id: string) => request<Task>(`/tasks/${id}/block`, { method: "DELETE" }),
   addComment: (id: string, text: string) => request<Task>(`/tasks/${id}/comments`, { method: "POST", body: json({ text }) }),
   requestReview: (id: string) => request<Task>(`/tasks/${id}/review`, { method: "POST" }),
   approve: (id: string) => request<Task>(`/tasks/${id}/approve`, { method: "POST" }),
-  reject: (id: string) => request<Task>(`/tasks/${id}/reject`, { method: "POST" }),
+  reject: (id: string, reason: string) => request<Task>(`/tasks/${id}/reject`, { method: "POST", body: json({ reason }) }),
   uploadEvidence: (id: string, form: FormData) => request<{ task: Task }>(`/tasks/${id}/evidence`, { method: "POST", body: form }),
 
   insights: (boardId: string) => request<BoardInsights>(`/boards/${boardId}/insights`),

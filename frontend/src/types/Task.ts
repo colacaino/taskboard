@@ -44,6 +44,28 @@ export interface ClientReview {
   decidedAt?: string
 }
 
+export interface WorkSession {
+  _id: string
+  user: string
+  startedAt: string
+  endedAt?: string | null
+  minutes: number
+  adjustedBy?: string
+  adjustedAt?: string
+  originalMinutes?: number
+  adjustReason?: string
+}
+
+export type BlockKind = "material" | "dependency" | "decision" | "other"
+
+export interface TaskBlock {
+  kind: BlockKind
+  reason: string
+  since: string
+  by: string
+  helper?: string
+}
+
 export interface Task {
   _id: string
   title: string
@@ -56,6 +78,16 @@ export interface Task {
   dueDate?: string
   tags: string[]
   assignees: string[]
+  responsible?: string | null
+  responsibleSince?: string
+  workSessions?: WorkSession[]
+  startedAt?: string
+  completedAt?: string | null
+  reviewRequestedAt?: string
+  reviewedAt?: string
+  reviewNote?: string
+  blocked?: TaskBlock | null
+  evidenceHint?: string
   checklist: ChecklistItem[]
   evidence: TaskAttachment[]
   attachments: TaskAttachment[]
@@ -79,6 +111,8 @@ export interface CreateTaskData {
   dueDate?: string
   tags?: string[]
   assignees?: string[]
+  responsible?: string | null
+  evidenceHint?: string
   checklist?: ChecklistItem[]
   timeEstimate?: number
   timeSpent?: number
@@ -93,6 +127,8 @@ export interface UpdateTaskData {
   dueDate?: string
   tags?: string[]
   assignees?: string[]
+  responsible?: string | null
+  evidenceHint?: string
   checklist?: ChecklistItem[]
   timeEstimate?: number
   timeSpent?: number

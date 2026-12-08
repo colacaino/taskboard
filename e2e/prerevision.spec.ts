@@ -27,6 +27,7 @@ test("la pre-revisión avisa al revisar si la misma foto ya se usó en otra tare
   const create = page.getByRole("dialog", { name: "Nuevo tablero" })
   await create.getByLabel("Nombre").fill("Mantención")
   await create.getByText("Mi equipo").click()
+  await create.getByRole("button", { name: "Opciones avanzadas" }).click()
   await create.getByLabel("Clave para unirse").fill("clave123")
   await create.getByRole("button", { name: "Crear tablero" }).click()
   await page.getByRole("link", { name: "Mantención" }).click()

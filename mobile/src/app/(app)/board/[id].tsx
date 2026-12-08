@@ -6,6 +6,7 @@ import { BarChart3, Camera, Eye, Plus, Sparkles } from "lucide-react-native"
 import { AiSummarySheet } from "@/components/AiSummarySheet"
 import { InsightsSheet } from "@/components/InsightsSheet"
 import { MoveSheet } from "@/components/MoveSheet"
+import { columnNeedsEvidence } from "@/lib/taskState"
 import { ScreenHeader } from "@/components/ScreenHeader"
 import { TaskCard } from "@/components/TaskCard"
 import { Button, ErrorNotice, IconButton, Loading, Text, type TextInputRef } from "@/components/ui"
@@ -198,7 +199,7 @@ export default function BoardScreen() {
                   <Text variant="heading" style={{ fontSize: 16 }}>
                     {column.name}
                   </Text>
-                  {(column.requiresEvidence || column.isDoneColumn) && (
+                  {columnNeedsEvidence(board, column) && (
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                       <Camera size={13} color={theme.brandInk} />
                       <Text variant="caption" color={theme.brandInk}>
@@ -264,7 +265,7 @@ export default function BoardScreen() {
           router.push({ pathname: "/task/[id]", params: { id: taskId, board: id } })
         }}
       />
-      <MoveSheet task={moving} columns={columns} tasks={allTasks} onClose={() => setMoving(null)} onMove={move} />
+      <MoveSheet task={moving} board={board} columns={columns} tasks={allTasks} onClose={() => setMoving(null)} onMove={move} />
     </View>
   )
 }

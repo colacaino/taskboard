@@ -215,7 +215,18 @@ const WorkspaceSettingsPage: React.FC = () => {
     }
   }
 
-  const pendingInvitations = invitations.filter((inv) => inv.status === "pending")
+  const pendingInvitations = invitations.filter((inv) => inv.status === "pending" && new Date(inv.expiresAt).getTime() > Date.now())
+
+  const revokeInvite = async (invitation: WorkspaceInvitation) => {
+    try {
+      await workspaceAPI.revokeInvitation(wsId, invitation._id)
+      setInvitations((prev) => prev.map((item) => (item._id === invitation._id ? { ...item, status: "expired" } : item)))
+      if (inviteLink.endsWith(invitation.token)) setInviteLink("")
+      toast.success("Invitación anulada. Ese enlace ya no sirve.")
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, "No se pudo anular la invitación"))
+    }
+  }
 
   return (
     <PageContainer className="max-w-5xl">
@@ -424,6 +435,9 @@ const WorkspaceSettingsPage: React.FC = () => {
                     </div>
                     <IconButton label="Copiar enlace" size="sm" onClick={() => copy(`${window.location.origin}/invitations/${invitation.token}`)}>
                       <Copy />
+                    </IconButton>
+                    <IconButton label={`Anular la invitación de ${invitation.email ?? "enlace abierto"}`} size="sm" onClick={() => void revokeInvite(invitation)}>
+                      <Trash2 />
                     </IconButton>
                   </li>
                 ))}

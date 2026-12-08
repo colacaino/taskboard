@@ -11,6 +11,7 @@ test("los indicadores muestran el flujo y la carga, y se actualizan al mover tar
   const create = page.getByRole("dialog", { name: "Nuevo tablero" })
   await create.getByLabel("Nombre").fill("Depto 302")
   await create.getByText("Mi equipo").click()
+  await create.getByRole("button", { name: "Opciones avanzadas" }).click()
   await create.getByLabel("Clave para unirse").fill("clave123")
   await create.getByRole("button", { name: "Crear tablero" }).click()
   await page.getByRole("link", { name: "Depto 302" }).click()

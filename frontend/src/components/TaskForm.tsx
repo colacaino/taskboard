@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useRef, useState } from "react"
-import { Plus, X } from "lucide-react"
+import { Plus, Star, X } from "lucide-react"
 import type { Task, CreateTaskData, ChecklistItem } from "../types/Task"
 import type { BoardColumn } from "../types/Board"
 import { Avatar, Field, FormError, IconButton, Input, Select, Textarea, cn } from "./ui"
@@ -9,6 +9,7 @@ interface TaskFormProps {
   task?: Task | null
   columns: BoardColumn[]
   members: Array<{ id: string; name: string }>
+  load?: Record<string, { open: number; overdue: number }>
   initialStatus?: string
   onSubmit: (taskData: CreateTaskData) => Promise<boolean>
   onSubmittingChange?: (submitting: boolean) => void
@@ -23,11 +24,19 @@ const emptyForm = (status: string): CreateTaskData => ({
   dueDate: "",
   tags: [],
   assignees: [],
+  responsible: null,
+  evidenceHint: "",
   checklist: [],
   timeEstimate: 0,
 })
 
-export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, members, initialStatus, onSubmit, onSubmittingChange, readOnly }) => {
+const loadLabel = (load?: { open: number; overdue: number }) => {
+  if (!load || load.open === 0) return "Sin tareas abiertas"
+  const open = load.open === 1 ? "1 tarea abierta" : `${load.open} tareas abiertas`
+  return load.overdue ? `${open}, ${load.overdue === 1 ? "1 vencida" : `${load.overdue} vencidas`}` : open
+}
+
+export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, members, load, initialStatus, onSubmit, onSubmittingChange, readOnly }) => {
   const defaultColumn = initialStatus || columns[0]?.key || "todo"
   const [formData, setFormData] = useState<CreateTaskData>(emptyForm(defaultColumn))
   const [tagsInput, setTagsInput] = useState("")
@@ -48,6 +57,8 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
         dueDate: task.dueDate ? task.dueDate.split("T")[0] : "",
         tags: task.tags || [],
         assignees: task.assignees || [],
+        responsible: task.responsible || task.assignees?.[0] || null,
+        evidenceHint: task.evidenceHint || "",
         checklist: task.checklist || [],
         timeEstimate: task.timeEstimate ?? 0,
       })
@@ -58,6 +69,19 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
     }
     setError(null)
   }, [task, defaultColumn])
+
+  const liveStatus = task?.status
+  const liveAssignees = task ? (task.assignees || []).join(",") : null
+  const liveResponsible = task ? task.responsible || task.assignees?.[0] || null : null
+
+  useEffect(() => {
+    if (liveStatus) setFormData((prev) => (prev.status === liveStatus ? prev : { ...prev, status: liveStatus }))
+  }, [liveStatus])
+
+  useEffect(() => {
+    if (liveAssignees === null) return
+    setFormData((prev) => ({ ...prev, assignees: liveAssignees ? liveAssignees.split(",") : [], responsible: liveResponsible }))
+  }, [liveAssignees, liveResponsible])
 
   const set = <K extends keyof CreateTaskData>(key: K, value: CreateTaskData[K]) => setFormData((prev) => ({ ...prev, [key]: value }))
 
@@ -78,10 +102,14 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
   }
 
   const toggleAssignee = (id: string) =>
-    set(
-      "assignees",
-      (formData.assignees || []).includes(id) ? (formData.assignees || []).filter((item) => item !== id) : [...(formData.assignees || []), id],
-    )
+    setFormData((prev) => {
+      const current = prev.assignees || []
+      const assignees = current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+      const responsible = prev.responsible && assignees.includes(prev.responsible) ? prev.responsible : assignees[0] ?? null
+      return { ...prev, assignees, responsible }
+    })
+
+  const selectedMembers = members.filter((member) => (formData.assignees || []).includes(member.id))
 
   const addChecklistItem = () => {
     if (!newChecklistItem.trim()) return
@@ -148,7 +176,7 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
 
       {members.length > 0 && (
         <fieldset>
-          <legend className="mb-1.5 text-xs font-medium">Responsables</legend>
+          <legend className="mb-1.5 text-xs font-medium">Quién trabaja en la tarea</legend>
           <div className="flex flex-wrap gap-1.5">
             {members.map((member) => {
               const selected = (formData.assignees || []).includes(member.id)
@@ -157,6 +185,7 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
                   key={member.id}
                   type="button"
                   aria-pressed={selected}
+                  title={`${member.name}: ${loadLabel(load?.[member.id]).toLowerCase()}`}
                   onClick={() => toggleAssignee(member.id)}
                   className={cn(
                     "inline-flex h-8 items-center gap-2 rounded-full border py-0 pr-3 pl-1 text-xs transition-colors",
@@ -169,8 +198,54 @@ export const TaskForm: React.FC<TaskFormProps> = ({ formId, task, columns, membe
               )
             })}
           </div>
+          {selectedMembers.length === 0 ? (
+            <p className="mt-2 text-xs text-muted">Sin nadie asignado, cualquiera del equipo podrá tomarla.</p>
+          ) : (
+            <div className="mt-3">
+              <p id={`${formId}-responsible`} className="mb-1.5 text-xs font-medium">
+                Responsable <span className="font-normal text-muted">Responde por la entrega; los demás colaboran.</span>
+              </p>
+              <div role="radiogroup" aria-labelledby={`${formId}-responsible`} className="flex flex-wrap gap-1.5">
+                {selectedMembers.map((member) => {
+                  const chosen = formData.responsible === member.id
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      aria-label={`${member.name} responde por la tarea`}
+                      onClick={() => set("responsible", member.id)}
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors",
+                        chosen ? "border-brand bg-brand-soft font-medium text-brand-ink" : "border-line-strong bg-surface text-muted hover:border-brand/50",
+                      )}
+                    >
+                      <Star className={cn("size-3.5", chosen && "fill-current")} />
+                      {member.name.split(" ")[0]}
+                    </button>
+                  )
+                })}
+              </div>
+              {load && (
+                <ul className="mt-2 flex flex-col gap-0.5 text-2xs text-muted">
+                  {selectedMembers.map((member) => (
+                    <li key={member.id} className={cn(Boolean(load[member.id]?.overdue) && "text-danger")}>
+                      {member.name}: {loadLabel(load[member.id]).toLowerCase()} en este tablero
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </fieldset>
       )}
+
+      <Field label="Evidencia que se espera" hint="Opcional. Dile a quien la hace qué debe subir antes de entregar.">
+        {(props) => (
+          <Input {...props} value={formData.evidenceHint || ""} onChange={(e) => set("evidenceHint", e.target.value)} placeholder="Ej.: foto del resultado y acta firmada" maxLength={300} />
+        )}
+      </Field>
 
       <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
         <Field label="Etiquetas" hint="Separadas por coma">

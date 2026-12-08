@@ -46,6 +46,7 @@ test("el plan gratis bloquea el cuarto tablero compartido con un mensaje claro",
     await page.getByRole("button", { name: "Nuevo tablero" }).first().click()
     const dialog = page.getByRole("dialog", { name: "Nuevo tablero" })
     await dialog.getByLabel("Nombre").fill(`Equipo ${i}`)
+    await dialog.getByRole("button", { name: "Opciones avanzadas" }).click()
     await dialog.getByLabel("Clave para unirse").fill("clave123")
     await dialog.getByRole("button", { name: "Crear tablero" }).click()
     if (i < 4) await expect(dialog).toBeHidden()

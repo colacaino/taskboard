@@ -47,7 +47,7 @@ export const BoardTeamModal = ({
         open={open}
         onClose={onClose}
         title="Equipo del tablero"
-        description="Los supervisores aprueban o rechazan tareas. Quien gestiona columnas puede crearlas, moverlas y borrarlas. Quien solo mira ve el tablero y comenta, pero no edita."
+        description="Quién hace qué en este tablero."
         size="lg"
         footer={
           !isOwner && (
@@ -57,6 +57,24 @@ export const BoardTeamModal = ({
           )
         }
       >
+        <dl className="mb-4 grid gap-x-6 gap-y-2 rounded-md bg-sunken px-3 py-3 text-xs sm:grid-cols-2">
+          <div>
+            <dt className="font-medium">Equipo</dt>
+            <dd className="text-muted">Todos los que participan: crean tareas, las toman, trabajan en ellas y suben evidencia.</dd>
+          </div>
+          <div>
+            <dt className="font-medium">Responsable</dt>
+            <dd className="text-muted">Se elige en cada tarea. Es la persona que responde por entregarla; los demás asignados colaboran.</dd>
+          </div>
+          <div>
+            <dt className="font-medium">Supervisor</dt>
+            <dd className="text-muted">Revisa lo entregado: aprueba o devuelve con un motivo. También recibe los avisos de tareas bloqueadas.</dd>
+          </div>
+          <div>
+            <dt className="font-medium">Solo mira</dt>
+            <dd className="text-muted">Ve el tablero y comenta, pero no cambia tareas ni puede ser responsable.</dd>
+          </div>
+        </dl>
         <ul className="flex flex-col divide-y divide-line">
           {members.map((member) => {
             const memberIsOwner = member.id === ownerId
@@ -118,11 +136,11 @@ export const BoardTeamModal = ({
         confirmLabel="Quitar del tablero"
         danger
       >
-        Dejará de ver el tablero y se le quitará como responsable de sus tareas. Podrá volver a unirse si conoce la clave; cámbiala si no quieres que vuelva.
+        Dejará de ver el tablero. Las tareas que llevaba pasan a otro asignado si lo hay; las que queden sin responsable te las mostraremos para que las reasignes. Su tiempo registrado se conserva.
       </ConfirmDialog>
 
       <ConfirmDialog open={leaving} onClose={() => setLeaving(false)} onConfirm={onLeave} title="¿Salir del tablero?" confirmLabel="Salir del tablero" danger>
-        Dejarás de verlo y de ser responsable de sus tareas. Para volver necesitarás el código y la clave.
+        Dejarás de verlo y de ser responsable de sus tareas; el dueño recibirá un aviso con las que queden sin responsable. Tu tiempo registrado se conserva.
       </ConfirmDialog>
     </>
   )

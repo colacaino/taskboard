@@ -55,6 +55,7 @@ export interface IBoard extends Document {
   columnManagers: mongoose.Types.ObjectId[]
   automations: IAutomation[]
   workspaceId?: mongoose.Types.ObjectId
+  requireApprovalToClose: boolean
   createdAt: Date
   updatedAt: Date
 }
@@ -214,6 +215,7 @@ const boardSchema = new Schema<IBoard>(
       ref: "Workspace",
       required: false,
     },
+    requireApprovalToClose: { type: Boolean, default: false },
   },
   {
     timestamps: true,

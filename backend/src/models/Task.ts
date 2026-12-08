@@ -48,6 +48,28 @@ export interface IClientReview {
   decidedAt?: Date
 }
 
+export interface IWorkSession {
+  _id: mongoose.Types.ObjectId
+  user: mongoose.Types.ObjectId
+  startedAt: Date
+  endedAt?: Date | null
+  minutes: number
+  adjustedBy?: mongoose.Types.ObjectId
+  adjustedAt?: Date
+  originalMinutes?: number
+  adjustReason?: string
+}
+
+export type BlockKind = "material" | "dependency" | "decision" | "other"
+
+export interface ITaskBlock {
+  kind: BlockKind
+  reason: string
+  since: Date
+  by: mongoose.Types.ObjectId
+  helper?: mongoose.Types.ObjectId
+}
+
 export interface ITask extends Document {
   _id: mongoose.Types.ObjectId
   title: string
@@ -60,6 +82,16 @@ export interface ITask extends Document {
   dueDate?: Date
   tags: string[]
   assignees: mongoose.Types.ObjectId[]
+  responsible?: mongoose.Types.ObjectId | null
+  responsibleSince?: Date
+  workSessions: IWorkSession[]
+  startedAt?: Date
+  completedAt?: Date | null
+  reviewRequestedAt?: Date
+  reviewedAt?: Date
+  reviewNote?: string
+  blocked?: ITaskBlock | null
+  evidenceHint?: string
   checklist: IChecklistItem[]
   evidence: IAttachment[]
   attachments: IAttachment[]
@@ -120,6 +152,31 @@ const commentSchema = new Schema<IComment>(
   { _id: true, timestamps: true },
 )
 
+const workSessionSchema = new Schema<IWorkSession>(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    startedAt: { type: Date, required: true },
+    endedAt: { type: Date, default: null },
+    minutes: { type: Number, default: 0, min: 0 },
+    adjustedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    adjustedAt: { type: Date },
+    originalMinutes: { type: Number },
+    adjustReason: { type: String, trim: true },
+  },
+  { _id: true },
+)
+
+const blockSchema = new Schema<ITaskBlock>(
+  {
+    kind: { type: String, enum: ["material", "dependency", "decision", "other"], default: "other" },
+    reason: { type: String, required: true, trim: true },
+    since: { type: Date, required: true },
+    by: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    helper: { type: Schema.Types.ObjectId, ref: "User" },
+  },
+  { _id: false },
+)
+
 const taskSchema = new Schema<ITask>(
   {
     title: {
@@ -158,6 +215,16 @@ const taskSchema = new Schema<ITask>(
     dueDate: { type: Date },
     tags: { type: [String], default: [] },
     assignees: [{ type: Schema.Types.ObjectId, ref: "User" }],
+    responsible: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    responsibleSince: { type: Date },
+    workSessions: { type: [workSessionSchema], default: [] },
+    startedAt: { type: Date },
+    completedAt: { type: Date, default: null },
+    reviewRequestedAt: { type: Date },
+    reviewedAt: { type: Date },
+    reviewNote: { type: String, trim: true },
+    blocked: { type: blockSchema, default: null },
+    evidenceHint: { type: String, trim: true, default: "" },
     checklist: { type: [checklistSchema], default: [] },
     evidence: { type: [attachmentSchema], default: [] },
     attachments: { type: [attachmentSchema], default: [] },
@@ -196,7 +263,19 @@ const taskSchema = new Schema<ITask>(
   },
 )
 
+taskSchema.pre("save", function (next) {
+  const ids = (this.assignees || []).map(String)
+  if (ids.length === 0) {
+    if (this.responsible) this.responsible = null
+  } else if (!this.responsible || !ids.includes(String(this.responsible))) {
+    this.responsible = this.assignees[0]
+    this.responsibleSince = new Date()
+  }
+  next()
+})
+
 taskSchema.index({ board: 1, status: 1, order: 1 })
 taskSchema.index({ assignees: 1 })
+taskSchema.index({ "workSessions.user": 1, "workSessions.endedAt": 1 })
 
 export const Task = mongoose.model<ITask>("Task", taskSchema)

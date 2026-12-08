@@ -2,6 +2,7 @@ import api from "./authAPI"
 import type {
   Board,
   BoardActivity,
+  BoardCandidate,
   BoardFile,
   BoardMember,
   CreateBoardData,
@@ -114,7 +115,7 @@ export const boardAPI = {
     return response.data
   },
 
-  updateObserver: async (boardId: string, memberId: string, observer: boolean) => {
+  updateObserver: async (boardId: string, memberId: string, observer: boolean): Promise<{ orphanedTasks?: number }> => {
     const response = await api.post(`/boards/${boardId}/observers`, { memberId, observer })
     return response.data
   },
@@ -129,7 +130,17 @@ export const boardAPI = {
     return response.data
   },
 
-  removeMember: async (boardId: string, memberId: string): Promise<{ message: string }> => {
+  getCandidates: async (boardId: string): Promise<BoardCandidate[]> => {
+    const response = await api.get(`/boards/${boardId}/candidates`)
+    return response.data
+  },
+
+  addMembers: async (boardId: string, userIds: string[]): Promise<{ added: string[] }> => {
+    const response = await api.post(`/boards/${boardId}/members`, { userIds })
+    return response.data
+  },
+
+  removeMember: async (boardId: string, memberId: string): Promise<{ message: string; orphanedTasks?: number }> => {
     const response = await api.delete(`/boards/${boardId}/members/${memberId}`)
     return response.data
   },

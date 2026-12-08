@@ -9,16 +9,20 @@ interface WelcomeOnboardingProps {
 
 const steps = [
   {
-    title: "Crea un tablero",
-    body: "Personal para ti, de equipo para colaborar, o supervisado si alguien debe aprobar el trabajo.",
+    title: "Crea un tablero y suma a tu equipo",
+    body: "Elige a las personas de tu empresa al crearlo. Si alguien debe aprobar el trabajo, usa un tablero con supervisión.",
   },
   {
-    title: "Mueve las tareas entre columnas",
-    body: "Arrastra cada tarjeta a medida que avanza. Algunas columnas pueden exigir un archivo de evidencia antes de entrar.",
+    title: "Asigna la primera tarea",
+    body: "Cada tarea tiene un responsable que responde por la entrega. Puedes indicar qué evidencia esperas.",
   },
   {
-    title: "Pide revisión",
-    body: "Cuando terminas, el supervisor aprueba o rechaza la tarea. Su estado queda marcado en la tarjeta.",
+    title: "Empieza y registra el trabajo",
+    body: "Con «Empezar tarea» la tarea pasa a en progreso y se cuenta tu tiempo. Pausa cuando pares; cada persona tiene su propio registro.",
+  },
+  {
+    title: "Envía a revisión",
+    body: "El supervisor aprueba o devuelve con un motivo. El estado queda marcado en la tarjeta.",
   },
 ]
 
@@ -27,7 +31,7 @@ export const WelcomeOnboarding: React.FC<WelcomeOnboardingProps> = ({ userName, 
     open
     onClose={onClose}
     title={userName ? `Te damos la bienvenida, ${userName}` : "Te damos la bienvenida"}
-    description="Así funciona TaskBoard en tres pasos."
+    description="Así se completa la primera tarea, de principio a fin."
     footer={
       <>
         <Button variant="secondary" onClick={onClose}>
@@ -46,7 +50,7 @@ export const WelcomeOnboarding: React.FC<WelcomeOnboardingProps> = ({ userName, 
           <div>
             <p className="text-sm font-medium">{step.title}</p>
             <p className="mt-0.5 text-xs text-muted">{step.body}</p>
-            {index === 2 && (
+            {index === 3 && (
               <div className="mt-2 flex gap-2">
                 <ReviewTag status="pending" />
                 <ReviewTag status="approved" />

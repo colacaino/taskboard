@@ -21,6 +21,8 @@ import {
   updateBoardSupervisors,
   updateBoardObserver,
   getBoardMembers,
+  getBoardCandidates,
+  addBoardMembers,
   getBoardActivity,
   getBoardAutomations,
   createBoardAutomation,
@@ -70,6 +72,8 @@ router.post("/:id/columns/managers", updateColumnManagers)
 router.post("/:id/supervisors", updateBoardSupervisors)
 router.post("/:id/observers", updateBoardObserver)
 router.get("/:id/members", getBoardMembers)
+router.get("/:id/candidates", getBoardCandidates)
+router.post("/:id/members", addBoardMembers)
 router.delete("/:id/members/:memberId", removeBoardMember)
 router.post("/:id/leave", leaveBoard)
 router.get("/:id/activity", getBoardActivity)

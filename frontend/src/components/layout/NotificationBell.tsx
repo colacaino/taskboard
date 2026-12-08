@@ -1,7 +1,10 @@
 import * as Popover from "@radix-ui/react-popover"
 import type React from "react"
 import { createContext, useCallback, useContext, useEffect, useState } from "react"
+import { useNavigate } from "react-router-dom"
 import { Bell } from "lucide-react"
+import toast from "react-hot-toast"
+import { taskAPI } from "../../services/taskAPI"
 import { notificationAPI } from "../../services/notificationAPI"
 import { useSocket } from "../../contexts/SocketContext"
 import type { AppNotification } from "../../types/Auth"
@@ -80,9 +83,29 @@ export const NotificationBell = ({ className, inverse }: { className?: string; i
   if (!context) throw new Error("NotificationBell debe usarse dentro de NotificationsProvider")
   const { notifications, loading, markOne, markAll } = context
   const unread = notifications.filter((item) => !item.isRead).length
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+
+  const openNotification = async (notification: AppNotification) => {
+    markOne(notification)
+    if (!notification.entityId) return
+    if (notification.entityType === "board") {
+      setOpen(false)
+      navigate(`/board/${notification.entityId}`)
+      return
+    }
+    if (notification.entityType !== "task") return
+    try {
+      const task = await taskAPI.get(notification.entityId)
+      setOpen(false)
+      navigate(`/board/${task.board}?tarea=${task._id}`)
+    } catch {
+      toast.error("Esa tarea ya no existe o dejaste de tener acceso al tablero")
+    }
+  }
 
   return (
-    <Popover.Root>
+    <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         aria-label={unread > 0 ? `Notificaciones, ${unread} sin leer` : "Notificaciones"}
         className={cn(
@@ -126,7 +149,7 @@ export const NotificationBell = ({ className, inverse }: { className?: string; i
             {notifications.slice(0, 30).map((notification) => (
               <li key={notification._id}>
                 <button
-                  onClick={() => markOne(notification)}
+                  onClick={() => void openNotification(notification)}
                   className="flex w-full gap-3 px-4 py-2.5 text-left transition-colors hover:bg-brand-soft/60"
                 >
                   <span
@@ -136,7 +159,10 @@ export const NotificationBell = ({ className, inverse }: { className?: string; i
                   <span className="min-w-0 flex-1">
                     <span className={cn("block text-sm", notification.isRead ? "text-muted" : "font-medium")}>{notification.title}</span>
                     <span className="mt-0.5 block text-xs text-muted">{notification.message}</span>
-                    <span className="mt-1 block text-2xs text-faint">{timeAgo(notification.createdAt)}</span>
+                    <span className="mt-1 block text-2xs text-faint">
+                      {timeAgo(notification.createdAt)}
+                      {notification.entityId && notification.entityType !== "comment" && <span className="text-brand-ink"> · {notification.entityType === "board" ? "Abrir tablero" : "Abrir tarea"}</span>}
+                    </span>
                   </span>
                   {!notification.isRead && <span className="sr-only">Sin leer</span>}
                 </button>

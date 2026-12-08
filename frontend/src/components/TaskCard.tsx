@@ -5,7 +5,9 @@ import {
   CalendarDays,
   CheckSquare,
   Download,
+  Ban,
   FileCheck2,
+  Hand,
   Lock,
   MessageSquare,
   MoreHorizontal,
@@ -22,6 +24,8 @@ import {
 import type { Task, TaskAttachment } from "../types/Task"
 import type { BoardColumn } from "../types/Board"
 import { getFileUrl } from "../services/authAPI"
+import { useBoardWork } from "./kanban/boardContext"
+import { columnNeedsEvidence, formatClock, formatMinutes, hasWorked, liveMinutes, nextStep, openSessions, responsibleOf, sessionOf } from "../utils/taskState"
 import {
   AvatarStack,
   Badge,
@@ -56,21 +60,6 @@ interface TaskCardProps {
 }
 
 const tagTint = (tag: string) => tintFor(tag.toLowerCase())
-
-const formatMinutes = (value?: number) => {
-  const total = Math.max(0, Math.round(value || 0))
-  const h = Math.floor(total / 60)
-  const m = total % 60
-  if (h <= 0) return `${m} min`
-  return m ? `${h} h ${m} min` : `${h} h`
-}
-
-const formatClock = (seconds: number) => {
-  const h = Math.floor(seconds / 3600)
-  const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")
-  const s = String(seconds % 60).padStart(2, "0")
-  return h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`
-}
 
 const formatSize = (bytes?: number) => {
   const kb = (bytes || 0) / 1024
@@ -115,18 +104,28 @@ export const TaskCard: React.FC<TaskCardProps> = ({
   const isOverdue = Boolean(dueDate && dueDate < today && !currentColumn?.isDoneColumn)
   const evidenceCount = task.evidence?.length || 0
   const attachmentCount = task.attachments?.length || 0
-  const missingEvidence = Boolean(currentColumn?.requiresEvidence && evidenceCount === 0)
-  const nextNeedsEvidence = Boolean((nextColumn?.requiresEvidence || nextColumn?.isDoneColumn) && evidenceCount === 0)
+  const work = useBoardWork()
+  const rules = work?.board ?? { columns: currentColumn ? [currentColumn] : [] }
+  const missingEvidence = Boolean(columnNeedsEvidence(rules, currentColumn) && evidenceCount === 0)
+  const nextNeedsEvidence = Boolean(columnNeedsEvidence(rules, nextColumn) && evidenceCount === 0)
 
-  const timerRunning = Boolean(task.timerStartTime)
-  const sessionSeconds = timerRunning ? Math.max(0, Math.floor((nowTick - new Date(task.timerStartTime as string).getTime()) / 1000)) : 0
-  const totalMinutes = (task.timeSpent || 0) + Math.floor(sessionSeconds / 60)
+  const mySession = sessionOf(task, work?.userId)
+  const shownSession = mySession ?? openSessions(task)[0]
+  const timerRunning = Boolean(shownSession)
+  const sessionSeconds = shownSession ? Math.max(0, Math.floor((nowTick - new Date(shownSession.startedAt).getTime()) / 1000)) : 0
+  const totalMinutes = liveMinutes(task, nowTick)
   const overEstimate = Boolean(task.timeEstimate && totalMinutes > task.timeEstimate)
+  const isDone = Boolean(currentColumn?.isDoneColumn)
+  const canWork = !readOnly && !isDone && task.reviewStatus !== "pending" && !task.blocked && blockedCount === 0
 
   const checklistTotal = task.checklist?.length || 0
   const checklistDone = task.checklist?.filter((item) => item.done).length || 0
 
-  const assigneeNames = (task.assignees || []).map((id) => memberNames[id]).filter(Boolean)
+  const responsible = responsibleOf(task)
+  const orderedAssignees = responsible ? [responsible, ...(task.assignees || []).filter((id) => id !== responsible)] : task.assignees || []
+  const assigneeNames = orderedAssignees.map((id) => memberNames[id]).filter(Boolean)
+  const step = work ? nextStep(task, { board: work.board, userId: work.userId, names: memberNames, waitingOn: blockedCount }) : null
+  const showStep = Boolean(step && step.mine && task.reviewStatus !== "pending")
 
   useEffect(() => {
     if (!timerRunning) return
@@ -170,9 +169,16 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         dragging && "rotate-1 opacity-40",
       )}
     >
-      {(task.reviewStatus && task.reviewStatus !== "none") || task.clientReview || task.priority === "high" || missingEvidence || blockedCount > 0 ? (
+      {(task.reviewStatus && task.reviewStatus !== "none") || task.clientReview || task.priority === "high" || missingEvidence || blockedCount > 0 || task.blocked || showStep || (!responsible && !isDone) ? (
         <div className="flex flex-wrap items-center gap-1.5 pr-7">
           <ReviewTag status={task.reviewStatus} />
+          {task.blocked && (
+            <Badge tone="danger">
+              <Ban /> Bloqueada
+            </Badge>
+          )}
+          {showStep && !task.blocked && <Badge tone={step?.tone === "attention" ? "attention" : "brand"}>{step?.label}</Badge>}
+          {!responsible && !isDone && <Badge tone="outline">Sin responsable</Badge>}
           {task.clientReview && (
             <Badge tone={task.clientReview.status === "approved" ? "ok" : task.clientReview.status === "rejected" ? "danger" : "brand"}>
               <UserCheck />
@@ -250,20 +256,20 @@ export const TaskCard: React.FC<TaskCardProps> = ({
           <button
             type="button"
             onClick={() => onToggleTimer(task._id)}
-            disabled={readOnly}
+            disabled={readOnly || (!mySession && !canWork)}
             className={cn(
               "relative z-10 inline-flex items-center gap-1 rounded-sm px-1 tabular-nums disabled:pointer-events-none",
               timerRunning ? "bg-highlight font-medium text-on-highlight" : "hover:text-brand-ink",
               overEstimate && !timerRunning && "text-danger",
             )}
-            title={timerRunning ? "Pausar cronómetro" : "Reanudar cronómetro"}
+            title={mySession ? "Pausar mi trabajo" : shownSession ? `${memberNames[shownSession.user] ?? "Alguien"} está trabajando. Pulsa para sumarte.` : "Continuar trabajo"}
           >
             {timerRunning ? <Pause className="size-3" /> : <Play className="size-3" />}
             {timerRunning ? formatClock(sessionSeconds) : formatMinutes(totalMinutes)}
           </button>
         )}
         {assigneeNames.length > 0 && (
-          <span className="ml-auto">
+          <span className="ml-auto" title={responsible && memberNames[responsible] ? `Responde ${memberNames[responsible]}` : undefined}>
             <AvatarStack names={assigneeNames} max={3} />
           </span>
         )}
@@ -280,9 +286,16 @@ export const TaskCard: React.FC<TaskCardProps> = ({
           <MenuItem icon={<Pencil />} onSelect={() => onEditTask(task)}>
             Editar
           </MenuItem>
-          <MenuItem icon={timerRunning ? <Pause /> : <Play />} onSelect={() => onToggleTimer(task._id)}>
-            {timerRunning ? "Pausar cronómetro" : "Iniciar cronómetro"}
-          </MenuItem>
+          {(mySession || canWork) && (
+            <MenuItem icon={mySession ? <Pause /> : <Play />} onSelect={() => onToggleTimer(task._id)}>
+              {mySession ? "Pausar trabajo" : hasWorked(task) ? "Continuar trabajo" : "Empezar tarea"}
+            </MenuItem>
+          )}
+          {!responsible && !isDone && work && (
+            <MenuItem icon={<Hand />} onSelect={() => void work.onTake(task._id)}>
+              Tomar tarea
+            </MenuItem>
+          )}
           <MenuItem icon={<Upload />} onSelect={() => fileInput.current?.click()}>
             Subir evidencia
           </MenuItem>

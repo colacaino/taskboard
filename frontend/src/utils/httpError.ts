@@ -11,6 +11,7 @@ export const getApiErrorMessage = (error: unknown, fallback: string): string => 
     const payload = error.response?.data
     if (payload?.error) return payload.error
     if (payload?.message) return payload.message
+    if (!error.response) return "No pudimos conectar con TaskBoard, así que el cambio no se guardó. Revisa tu conexión e inténtalo de nuevo."
   }
 
   if (error instanceof Error && error.message) {

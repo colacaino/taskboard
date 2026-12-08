@@ -24,6 +24,19 @@ export interface BoardInsights {
     waiting: InsightsTask[]
     waitingCount: number
   }
+  time: {
+    startedCount: number
+    waitMedianHours: number | null
+    activeMinutes: number
+    notStartedCount: number
+    notStarted: InsightsTask[]
+    estimate: { tasks: number; estimatedMinutes: number; spentMinutes: number }
+  }
+  blocked: {
+    count: number
+    byKind: Record<"material" | "dependency" | "decision" | "other", number>
+    tasks: (InsightsTask & { kind: "material" | "dependency" | "decision" | "other"; reason: string })[]
+  }
   columns: { key: string; name: string; isDone: boolean; count: number; medianDays: number | null; oldest: InsightsTask[] }[]
   bottleneck: string | null
   workload: { _id: string; name: string; open: number; overdue: number; inReview: number; heavy: boolean }[]

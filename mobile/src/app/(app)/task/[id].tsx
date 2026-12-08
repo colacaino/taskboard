@@ -4,10 +4,11 @@ import { useLocalSearchParams } from "expo-router"
 import { Image } from "expo-image"
 import * as Haptics from "expo-haptics"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
-import { ArrowRightLeft, CalendarDays, UserPlus, Camera, Check, FileDown, Images, Link2, MapPin, MessageSquare, Pause, Play, Send, Square, SquareCheck, X } from "lucide-react-native"
+import { ArrowRightLeft, Ban, CalendarDays, UserPlus, Camera, Check, FileDown, Hand, Images, Link2, MapPin, MessageSquare, Pause, Play, Send, Square, SquareCheck, Star, Undo2 } from "lucide-react-native"
 import { AssigneesSheet } from "@/components/AssigneesSheet"
 import { ClientReview } from "@/components/ClientReview"
 import { PendingEvidence } from "@/components/PendingEvidence"
+import { ReasonSheet } from "@/components/ReasonSheet"
 import { EvidenceCheck } from "@/components/EvidenceCheck"
 import { CaptureInfo, EvidenceGallery } from "@/components/EvidenceGallery"
 import { MoveSheet } from "@/components/MoveSheet"
@@ -18,12 +19,12 @@ import { api, errorMessage } from "@/lib/api"
 import { EvidenceError, evidenceForm, pickEvidence, type EvidencePhoto, type EvidenceSource } from "@/lib/evidence"
 import { shareTaskReport } from "@/lib/report"
 import { fonts, radius, strongColumn, useTheme } from "@/lib/theme"
-import type { BoardColumn, Task } from "@/lib/types"
+import { BLOCK_LABELS, columnNeedsEvidence, formatMinutes, formatSpan, hasWorked, liveMinutes, openSessions, responsibleOf, sessionOf, submitProblems } from "@/lib/taskState"
+import type { BlockKind, BoardColumn, Task } from "@/lib/types"
 import { useBoard } from "@/lib/useBoard"
 import { enqueueEvidence, flushQueue, isPending, onEvidenceUploaded, queueAvailable } from "@/lib/uploadQueue"
 
-const minutes = (task: Task, now: number) => (task.timeSpent ?? 0) + (task.timerStartTime ? Math.floor((now - new Date(task.timerStartTime).getTime()) / 60_000) : 0)
-const formatMinutes = (total: number) => (total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60 ? `${total % 60} min` : ""}`.trim())
+const BLOCK_OPTIONS = (Object.keys(BLOCK_LABELS) as BlockKind[]).map((value) => ({ value, label: BLOCK_LABELS[value] }))
 
 const Section = ({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) => (
   <View style={{ gap: 10 }}>
@@ -98,16 +99,19 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
   const [busy, setBusy] = useState<string | null>(null)
   const [comment, setComment] = useState("")
   const [now, setNow] = useState(() => Date.now())
+  const [rejecting, setRejecting] = useState(false)
+  const [blocking, setBlocking] = useState(false)
 
   const task = tasks.find((item) => item._id === taskId)
+  const running = Boolean(task && (openSessions(task).length > 0 || task.timerStartTime || task.reviewStatus === "pending"))
 
   useEffect(() => onEvidenceUploaded((updated) => updated._id === taskId && putTask(updated)), [taskId, putTask])
 
   useEffect(() => {
-    if (!task?.timerStartTime) return
+    if (!running) return
     const id = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(id)
-  }, [task?.timerStartTime])
+  }, [running])
 
   if (loading) return <Loading label="Cargando tarea" />
   if (!board || !task)
@@ -119,8 +123,12 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
     )
 
   const column = columns.find((item) => item.key === task.status)
-  const reviewColumn = column?.requiresEvidence || column?.isDoneColumn
-  const canRequestReview = !readOnly && task.evidence.length > 0 && (task.reviewStatus === "none" || task.reviewStatus === "rejected" || !task.reviewStatus)
+  const reviewColumn = columnNeedsEvidence(board, column)
+  const isDone = Boolean(column?.isDoneColumn)
+  const canRequestReview = !readOnly && !isDone && (task.reviewStatus === "none" || task.reviewStatus === "rejected" || !task.reviewStatus)
+  const mySession = sessionOf(task, userId)
+  const responsible = responsibleOf(task)
+  const others = openSessions(task).filter((session) => session.user !== userId)
 
   const act = async (key: string, fn: () => Promise<Task>, success?: string) => {
     setBusy(key)
@@ -190,30 +198,51 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
     })
   }
 
-  const reject = () => {
-    if (Platform.OS === "ios") {
-      Alert.prompt("Rechazar tarea", "Explica qué falta o qué hay que corregir.", async (reason) => {
-        if (reason?.trim()) await api.addComment(task._id, `Rechazada: ${reason.trim()}`).catch(() => undefined)
-        await act("reject", () => api.reject(task._id))
-      })
+  const start = async () => {
+    setBusy("work")
+    try {
+      const result = await api.startTask(task._id)
+      putTask(result.task)
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined)
+      if (result.paused.length) Alert.alert("Trabajo en marcha", `Pausamos "${result.paused[0].title}" para que el tiempo no se cuente dos veces.`)
+    } catch (err) {
+      Alert.alert("No se pudo empezar", errorMessage(err, "Inténtalo de nuevo."))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const requestReview = () => {
+    const problems = submitProblems(board, task)
+    if (problems.length) {
+      Alert.alert("Aún no se puede enviar a revisión", problems.map((problem) => `• ${problem}`).join("\n"))
       return
     }
-    if (!comment.trim()) {
-      Alert.alert("Escribe el motivo", "Escribe en los comentarios qué falta o qué corregir, y luego pulsa Rechazar.")
-      return
+    void act("review", () => api.requestReview(task._id), "ok")
+  }
+
+  const reject = async (reason: string) => {
+    setBusy("reject")
+    try {
+      putTask(await api.reject(task._id, reason))
+      setRejecting(false)
+    } catch (err) {
+      Alert.alert("No se pudo devolver", errorMessage(err, "Inténtalo de nuevo."))
+    } finally {
+      setBusy(null)
     }
-    void (async () => {
-      setBusy("reject")
-      try {
-        await api.addComment(task._id, `Rechazada: ${comment.trim()}`)
-        setComment("")
-        putTask(await api.reject(task._id))
-      } catch (err) {
-        Alert.alert("No se pudo rechazar", errorMessage(err, "Inténtalo de nuevo."))
-      } finally {
-        setBusy(null)
-      }
-    })()
+  }
+
+  const block = async (reason: string, kind: BlockKind | undefined) => {
+    setBusy("block")
+    try {
+      putTask(await api.blockTask(task._id, reason, kind ?? "other"))
+      setBlocking(false)
+    } catch (err) {
+      Alert.alert("No se pudo marcar como bloqueada", errorMessage(err, "Inténtalo de nuevo."))
+    } finally {
+      setBusy(null)
+    }
   }
 
   const downloadReport = async () => {
@@ -233,7 +262,7 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
     setComment("")
   }
 
-  const spent = minutes(task, now)
+  const spent = liveMinutes(task, now)
   const comments = [...(task.comments ?? [])].reverse()
   const blockedBy = (task.dependsOn ?? []).map((id) => tasks.find((item) => item._id === id)).filter((item) => item && !columns.find((c) => c.key === item.status)?.isDoneColumn)
 
@@ -276,20 +305,75 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
                 {canReview ? "Revisa la evidencia y decide." : "Esperando el visto bueno del supervisor."}
               </Text>
             )}
-            {task.reviewStatus === "rejected" && (
-              <Text variant="small" color={theme.muted}>
-                Revisa los comentarios, corrige y vuelve a pedir revisión.
+            {task.reviewStatus === "pending" && task.reviewRequestedAt && (
+              <Text variant="caption" color={theme.muted}>
+                Espera revisión hace {formatSpan(now - new Date(task.reviewRequestedAt).getTime())}.
               </Text>
+            )}
+            {task.reviewStatus === "rejected" && (
+              <View style={{ backgroundColor: theme.dangerSoft, borderRadius: radius.md, padding: 12, gap: 4 }}>
+                <Text variant="label">Devuelta para corregir{task.reviewedBy && names[task.reviewedBy] ? ` por ${names[task.reviewedBy]}` : ""}</Text>
+                <Text variant="small">{task.reviewNote || "No se indicó el motivo. Revisa los comentarios o pregunta a quien revisó."}</Text>
+              </View>
+            )}
+            {task.blocked && (
+              <View style={{ backgroundColor: theme.dangerSoft, borderRadius: radius.md, padding: 12, gap: 6 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Ban size={15} color={theme.danger} />
+                  <Text variant="label" color={theme.danger}>
+                    Bloqueada: {BLOCK_LABELS[task.blocked.kind].toLowerCase()}
+                  </Text>
+                </View>
+                <Text variant="small">{task.blocked.reason}</Text>
+                <Text variant="caption" color={theme.muted}>
+                  Desde hace {formatSpan(now - new Date(task.blocked.since).getTime())}
+                  {names[task.blocked.by] ? `, lo marcó ${names[task.blocked.by]}` : ""}.
+                </Text>
+                {!readOnly && <Button title="Quitar bloqueo" kind="secondary" size="sm" loading={busy === "unblock"} onPress={() => act("unblock", () => api.unblockTask(task._id), "ok")} />}
+              </View>
+            )}
+            {!readOnly && !isDone && task.reviewStatus !== "pending" && !task.blocked && blockedBy.length === 0 && (
+              mySession ? (
+                <Button
+                  title={`Pausar · ${formatMinutes(Math.floor((now - new Date(mySession.startedAt).getTime()) / 60_000))}`}
+                  kind="highlight"
+                  size="lg"
+                  icon={<Pause size={18} color={theme.onHighlight} />}
+                  loading={busy === "work"}
+                  onPress={() => act("work", () => api.pauseTask(task._id), "ok")}
+                  accessibilityHint="Detiene tu registro de tiempo en esta tarea."
+                />
+              ) : (
+                <Button
+                  title={hasWorked(task) ? "Continuar" : "Empezar tarea"}
+                  size="lg"
+                  icon={<Play size={18} color={theme.onBrand} />}
+                  loading={busy === "work"}
+                  onPress={() => void start()}
+                  accessibilityHint="Te asigna la tarea si no tiene a nadie, la pasa a en progreso y empieza a contar tu tiempo."
+                />
+              )
+            )}
+            {mySession && (task.reviewStatus === "pending" || task.blocked) ? (
+              <Button title="Pausar mi trabajo" kind="secondary" icon={<Pause size={16} color={theme.ink} />} loading={busy === "work"} onPress={() => act("work", () => api.pauseTask(task._id), "ok")} />
+            ) : null}
+            {others.length > 0 && (
+              <Text variant="caption" color={theme.muted}>
+                {others.map((session) => names[session.user] ?? "Alguien").join(", ")} {others.length === 1 ? "está trabajando" : "están trabajando"} en esta tarea ahora.
+              </Text>
+            )}
+            {!readOnly && !isDone && !responsible && (
+              <Button title="Tomar tarea" kind="secondary" icon={<Hand size={16} color={theme.ink} />} loading={busy === "take"} onPress={() => act("take", () => api.takeTask(task._id), "ok")} />
             )}
             {(task.reviewStatus === "pending" || (canReview && task.evidence.length > 0)) && <EvidenceCheck taskId={task._id} version={task.updatedAt} />}
             {canReview && task.reviewStatus === "pending" && (
               <View style={{ flexDirection: "row", gap: 10 }}>
-                <Button title="Rechazar" kind="secondary" icon={<X size={16} color={theme.ink} />} style={{ flex: 1 }} loading={busy === "reject"} onPress={reject} />
+                <Button title="Devolver" kind="secondary" icon={<Undo2 size={16} color={theme.ink} />} style={{ flex: 1 }} loading={busy === "reject"} onPress={() => setRejecting(true)} />
                 <Button title="Aprobar" icon={<Check size={16} color={theme.onBrand} />} style={{ flex: 1 }} loading={busy === "approve"} onPress={() => act("approve", () => api.approve(task._id), "ok")} />
               </View>
             )}
             {canRequestReview && (
-              <Button title="Pedir revisión" kind="secondary" loading={busy === "review"} onPress={() => act("review", () => api.requestReview(task._id), "ok")} />
+              <Button title="Enviar a revisión" kind="secondary" icon={<Send size={16} color={theme.ink} />} loading={busy === "review"} onPress={requestReview} />
             )}
             {blockedBy.length > 0 && (
               <View style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }}>
@@ -299,11 +383,44 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
                 </Text>
               </View>
             )}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
+              <View>
+                <Text variant="caption" color={theme.muted}>
+                  Trabajo activo
+                </Text>
+                <Text variant="label" style={{ fontVariant: ["tabular-nums"] }}>
+                  {formatMinutes(spent)}
+                  {task.timeEstimate ? ` de ${formatMinutes(task.timeEstimate)}` : ""}
+                </Text>
+              </View>
+              <View>
+                <Text variant="caption" color={theme.muted}>
+                  {task.completedAt ? "Duración total" : "Abierta hace"}
+                </Text>
+                <Text variant="label" style={{ fontVariant: ["tabular-nums"] }}>
+                  {formatSpan((task.completedAt ? new Date(task.completedAt).getTime() : now) - new Date(task.createdAt ?? task.updatedAt).getTime())}
+                </Text>
+              </View>
+            </View>
+            {!readOnly && !isDone && !task.blocked && (
+              <Pressable accessibilityRole="button" onPress={() => setBlocking(true)} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start" }}>
+                <Ban size={14} color={theme.muted} />
+                <Text variant="small" color={theme.muted}>
+                  Algo me impide avanzar
+                </Text>
+              </Pressable>
+            )}
           </Card>
 
           {(task.clientReview || canReview) && <ClientReview task={task} canSend={canReview} onTaskUpdated={putTask} />}
 
           <Section title={`Evidencia${task.evidence.length ? ` (${task.evidence.length})` : ""}`}>
+            {task.evidenceHint ? (
+              <Text variant="small">
+                <Text variant="label">Se espera: </Text>
+                {task.evidenceHint}
+              </Text>
+            ) : null}
             {reviewColumn && !task.evidence.length && (
               <Text variant="small" color={theme.muted}>
                 Esta columna pide evidencia antes de que la tarea pueda avanzar.
@@ -346,6 +463,14 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
                       <View key={id} style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: theme.surface, paddingRight: 10, borderRadius: 99, borderWidth: 1, borderColor: theme.line }}>
                         <Avatar name={names[id]} size={26} />
                         <Text variant="small">{names[id] ?? "Persona"}</Text>
+                        {id === responsible && (
+                          <View accessible accessibilityLabel="Responsable de la tarea" style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                            <Star size={12} color={theme.brandInk} fill={theme.brandInk} />
+                            <Text variant="caption" color={theme.brandInk}>
+                              Responde
+                            </Text>
+                          </View>
+                        )}
                       </View>
                     ))}
                     {!readOnly && (
@@ -371,32 +496,6 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
                       Vence el {formatDay(task.dueDate)}
                     </Text>
                   </View>
-                )}
-                {!readOnly && (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => act("timer", () => api.toggleTimer(task._id))}
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: 12,
-                      borderRadius: radius.md,
-                      backgroundColor: task.timerStartTime ? theme.highlight : theme.surface,
-                      borderWidth: 1,
-                      borderColor: task.timerStartTime ? theme.highlight : theme.line,
-                      opacity: pressed ? 0.85 : 1,
-                    })}
-                  >
-                    {task.timerStartTime ? <Pause size={18} color={theme.onHighlight} /> : <Play size={18} color={theme.brandInk} />}
-                    <Text variant="label" color={task.timerStartTime ? theme.onHighlight : theme.ink} style={{ flex: 1 }}>
-                      {task.timerStartTime ? "Cronómetro en marcha" : "Iniciar cronómetro"}
-                    </Text>
-                    <Text variant="small" color={task.timerStartTime ? theme.onHighlight : theme.muted} style={{ fontVariant: ["tabular-nums"] }}>
-                      {formatMinutes(spent)}
-                      {task.timeEstimate ? ` de ${formatMinutes(task.timeEstimate)}` : ""}
-                    </Text>
-                  </Pressable>
                 )}
               </View>
             </Section>
@@ -429,7 +528,7 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
               <TextInput
                 value={comment}
                 onChangeText={setComment}
-                placeholder={canReview && task.reviewStatus === "pending" ? "Comenta o explica un rechazo" : "Escribe un comentario"}
+                placeholder="Escribe un comentario"
                 placeholderTextColor={theme.faint}
                 multiline
                 accessibilityLabel="Comentario"
@@ -488,7 +587,30 @@ const TaskDetail = ({ taskId, boardId }: { taskId: string; boardId: string }) =>
         onClose={() => setAssigning(false)}
         onSave={(ids) => void act("assignees", () => api.updateTask(task._id, { assignees: ids }), "ok").then(() => setAssigning(false))}
       />
-      <MoveSheet task={moving ? task : null} columns={columns} tasks={tasks} onClose={() => setMoving(false)} onMove={move} />
+      <MoveSheet task={moving ? task : null} board={board} columns={columns} tasks={tasks} onClose={() => setMoving(false)} onMove={move} />
+      <ReasonSheet
+        key={rejecting ? "devolver-abierta" : "devolver-cerrada"}
+        open={rejecting}
+        title="Devolver para corregir"
+        description="El motivo queda en la tarea y se avisa a quien la lleva."
+        placeholder="Ej.: falta la foto del sello inferior"
+        confirmLabel="Devolver tarea"
+        saving={busy === "reject"}
+        onClose={() => setRejecting(false)}
+        onConfirm={(reason) => void reject(reason)}
+      />
+      <ReasonSheet
+        key={blocking ? "bloqueo-abierto" : "bloqueo-cerrado"}
+        open={blocking}
+        title="Marcar como bloqueada"
+        description="La tarea se queda en su columna, se pausa el trabajo y se avisa al dueño y a los supervisores."
+        placeholder="Ej.: no llegó el vidrio templado"
+        confirmLabel="Marcar bloqueada"
+        options={BLOCK_OPTIONS}
+        saving={busy === "block"}
+        onClose={() => setBlocking(false)}
+        onConfirm={(reason, kind) => void block(reason, kind)}
+      />
       <EvidencePreview key={photo?.uri ?? "vacia"} photo={photo} uploading={uploading} onCancel={() => setPhoto(null)} onConfirm={upload} />
     </View>
   )

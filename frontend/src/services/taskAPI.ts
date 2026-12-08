@@ -1,5 +1,19 @@
 import api from "./authAPI"
-import type { Task, CreateTaskData, UpdateTaskData } from "../types/Task"
+import type { Task, CreateTaskData, UpdateTaskData, BlockKind } from "../types/Task"
+
+export interface ActiveSession {
+  taskId: string
+  title: string
+  boardId: string
+  boardName: string
+  column: string
+  startedAt: string
+}
+
+export interface StartResult {
+  task: Task
+  paused: Array<{ _id: string; title: string }>
+}
 
 export const taskAPI = {
   getBoardTasks: async (boardId: string): Promise<Task[]> => {
@@ -51,8 +65,43 @@ export const taskAPI = {
     return response.data.task
   },
 
-  toggleTimer: async (taskId: string): Promise<Task> => {
-    const response = await api.post(`/tasks/${taskId}/timer`)
+  get: async (taskId: string): Promise<Task> => {
+    const response = await api.get(`/tasks/${taskId}`)
+    return response.data
+  },
+
+  start: async (taskId: string): Promise<StartResult> => {
+    const response = await api.post(`/tasks/${taskId}/start`)
+    return response.data
+  },
+
+  pause: async (taskId: string): Promise<Task> => {
+    const response = await api.post(`/tasks/${taskId}/pause`)
+    return response.data
+  },
+
+  take: async (taskId: string): Promise<Task> => {
+    const response = await api.post(`/tasks/${taskId}/take`)
+    return response.data
+  },
+
+  block: async (taskId: string, data: { reason: string; kind: BlockKind; helperId?: string }): Promise<Task> => {
+    const response = await api.post(`/tasks/${taskId}/block`, data)
+    return response.data
+  },
+
+  unblock: async (taskId: string): Promise<Task> => {
+    const response = await api.delete(`/tasks/${taskId}/block`)
+    return response.data
+  },
+
+  adjustSession: async (taskId: string, sessionId: string, data: { minutes: number; reason: string }): Promise<Task> => {
+    const response = await api.put(`/tasks/${taskId}/sessions/${sessionId}`, data)
+    return response.data
+  },
+
+  activeSession: async (): Promise<ActiveSession | null> => {
+    const response = await api.get("/tasks/active-session")
     return response.data
   },
 
@@ -76,8 +125,8 @@ export const taskAPI = {
     return response.data
   },
 
-  reject: async (taskId: string): Promise<Task> => {
-    const response = await api.post(`/tasks/${taskId}/reject`)
+  reject: async (taskId: string, reason?: string): Promise<Task> => {
+    const response = await api.post(`/tasks/${taskId}/reject`, { reason })
     return response.data
   },
 

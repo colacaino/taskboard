@@ -4,18 +4,18 @@ import { useAuth } from "./auth"
 import { useBoardRoom } from "./socket"
 import type { Board, BoardColumn, BoardMember, Task } from "./types"
 import { refId } from "./types"
+import { columnNeedsEvidence } from "./taskState"
 import { useLoader } from "./useLoader"
 
-export const moveBlocker = (task: Task, column: BoardColumn, tasks: Task[], columns: BoardColumn[]) => {
-  if ((column.isDoneColumn || column.requiresEvidence) && !task.evidence.length) return `"${column.name}" pide evidencia. Toma una foto desde la tarea primero.`
-  if (column.isDoneColumn) {
-    const done = new Set(columns.filter((item) => item.isDoneColumn).map((item) => item.key))
-    const pending = (task.dependsOn ?? []).filter((id) => {
-      const other = tasks.find((item) => item._id === id)
-      return other && !done.has(other.status)
-    })
-    if (pending.length) return pending.length === 1 ? "Esta tarea espera a otra que aún no termina." : `Esta tarea espera a ${pending.length} tareas que aún no terminan.`
-  }
+export const moveBlocker = (task: Task, column: BoardColumn, tasks: Task[], columns: BoardColumn[], board?: Board) => {
+  const done = new Set(columns.filter((item) => item.isDoneColumn).map((item) => item.key))
+  const pending = (task.dependsOn ?? []).filter((id) => {
+    const other = tasks.find((item) => item._id === id)
+    return other && !done.has(other.status)
+  })
+  if (pending.length) return pending.length === 1 ? "Esta tarea espera a otra que aún no termina." : `Esta tarea espera a ${pending.length} tareas que aún no terminan.`
+  if (columnNeedsEvidence(board, column) && !task.evidence.length) return `"${column.name}" pide evidencia. Toma una foto desde la tarea primero.`
+  if (column.isDoneColumn && board?.requireApprovalToClose && task.reviewStatus !== "approved") return "En este tablero la tarea se cierra cuando está aprobada. Envíala a revisión primero."
   return null
 }
 
