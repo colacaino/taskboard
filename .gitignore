@@ -29,3 +29,4 @@ AGENTS.md
 CLAUDE.md
 docs/*
 !docs/deployment.md
+!docs/capturas/
